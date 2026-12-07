@@ -43,6 +43,13 @@ secret:
 prometheusUrl: ""
 lokiUrl: ""
 
+# The bindings to ClusterRole view and to the chart's ClusterRole for nodes,
+# persistentvolumes and storageclasses. Off, the chart renders no cluster-scoped
+# object, and whoever deploys it grants the same access outside the release, as
+# a GitOps project that refuses cluster-scoped kinds requires.
+clusterRbac:
+  enabled: true
+
 # Hosts whose links survive in Discord posts and issues.
 linkAllowlist: []
 

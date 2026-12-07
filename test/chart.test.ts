@@ -58,6 +58,13 @@ test.skipIf(!helm)("one replica runs, and the old pod stops before the new one s
   expect(d.spec.strategy).toEqual({ type: "Recreate" });
 });
 
+test.skipIf(!helm)("with clusterRbac off, the chart renders no cluster-scoped object and keeps the ServiceAccount", () => {
+  const { docs, error } = render({ ...example, clusterRbac: { enabled: false } });
+  expect(error).toBe("");
+  expect(docs.filter((d) => d.kind === "ClusterRole" || d.kind === "ClusterRoleBinding")).toEqual([]);
+  expect(one(docs, "Deployment").spec.template.spec.serviceAccountName).toBe(one(docs, "ServiceAccount").metadata.name);
+});
+
 test.skipIf(!helm)("the ServiceAccount reads through view and a ClusterRole for the cluster kinds view leaves out", () => {
   const { docs } = render(example);
   const sa = one(docs, "ServiceAccount").metadata.name;
