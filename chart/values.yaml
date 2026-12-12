@@ -105,6 +105,10 @@ litestream:
     limits:
       memory: 128Mi
 
+# On the Deployment's own metadata, such as a controller's annotation that
+# restarts the pod when secret.name changes.
+deploymentAnnotations: {}
+
 persistence:
   # Holds the SQLite file: sessions, the turn queue, spend and the outboxes.
   size: 1Gi

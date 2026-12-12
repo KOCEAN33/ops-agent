@@ -17,6 +17,10 @@ metadata:
   name: {{ $fullname }}
   labels:
     {{- include "ops-agent.labels" . | nindent 4 }}
+  {{- with .Values.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   # The month's spend and the turn queue live in one SQLite file, so one
   # process runs, and the old pod stops before the new one starts.
