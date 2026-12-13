@@ -151,6 +151,12 @@ test("kube_logs reads a container's previous log as text, 100 lines by default",
   expect(out).toEqual({ log: "panic: example failure\n" });
 });
 
+test("kube_logs accepts any media type, since the API server answers 406 to a log request for text/plain alone", async () => {
+  respond = () => new Response("boot\n", { headers: { "content-type": "text/plain" } });
+  await tools.kube_logs!.run({ namespace: "example-app", pod: "web-0" }, signal);
+  expect(last().accept).toBe("*/*");
+});
+
 test("kube_logs keeps the last 20,000 characters of a long log and says what it cut", async () => {
   const log = `${"a".repeat(5_000)}${"b".repeat(20_000)}`;
   respond = () => new Response(log);

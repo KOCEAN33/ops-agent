@@ -174,7 +174,8 @@ export function kubeTools(c: KubeConn): Record<string, ReadTool> {
         const query = new URLSearchParams({ tailLines: String(tailLines ?? 100) });
         if (container) query.set("container", container);
         if (previous) query.set("previous", "true");
-        const text = await (await send(c, `api/v1/namespaces/${ns}/pods/${pod}/log?${query}`, signal, "text/plain")).text();
+        // The API server answers 406 to a log request that accepts text/plain alone.
+        const text = await (await send(c, `api/v1/namespaces/${ns}/pods/${pod}/log?${query}`, signal, "*/*")).text();
         if (text.length <= MAX_LOG_CHARS) return { log: text };
         return {
           cut: `The first ${text.length - MAX_LOG_CHARS} characters were left out. Ask for fewer lines to see whole ones.`,
