@@ -5,7 +5,8 @@ import { parseWebhook } from "./alert";
 import { Metrics } from "./metrics";
 import { connect, onMessage, Outbox, whileTyping } from "./owner/discord";
 import { loadConfig, settingsFromYaml, type Config } from "./config";
-import { gitopsTools } from "./tools/gitops";
+import { githubApp } from "./github";
+import { gitopsHistoryTools, gitopsTools } from "./tools/gitops";
 import { githubApi, IssueQueue, issueRepositoryTool, issueSummaryTool } from "./owner/issues";
 import { kubeTools } from "./tools/kube";
 import { lokiTools, promTools } from "./tools/query";
@@ -82,6 +83,8 @@ const ISSUE_POLL_MS = 10_000;
 // reads every open session's issue.
 const ISSUE_WATCH_MS = 5 * 60_000;
 
+const GITHUB_API = "https://api.github.com";
+
 const SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount";
 
 async function readTools(c: Config, now: () => Date): Promise<Record<string, ReadTool>> {
@@ -100,6 +103,7 @@ async function readTools(c: Config, now: () => Date): Promise<Record<string, Rea
     ...(c.prometheusUrl && promTools({ url: c.prometheusUrl, now })),
     ...(c.lokiUrl && lokiTools({ url: c.lokiUrl, now })),
     ...(c.gitopsDir && gitopsTools(c.gitopsDir, names)),
+    ...(c.github && gitopsHistoryTools(githubApp({ apiUrl: GITHUB_API, ...c.github, now }), c.gitopsRepos, now)),
     ...(names.length > 0 && issueRepositoryTool(names)),
     ...issueSummaryTool(),
   };
@@ -175,7 +179,7 @@ if (import.meta.main) {
   const g = config.github;
   if (g) {
     // A key that does not parse stops the start here.
-    const api = githubApi({ apiUrl: "https://api.github.com", ...g, now });
+    const api = githubApi({ apiUrl: GITHUB_API, ...g, now });
     const issues = new IssueQueue({ store, api, linkHosts: config.linkHosts, repos: config.gitopsRepos });
     setInterval(() => void issues.flush(), ISSUE_POLL_MS);
     setInterval(() => void issues.watch(), ISSUE_WATCH_MS);

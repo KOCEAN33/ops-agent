@@ -1,9 +1,9 @@
 import type { ModelMessage } from "ai";
-import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { clean } from "./links";
 import { issueText } from "./notices";
 import type { GroupKey } from "../alert";
+import { githubApp, type GitHubDeps } from "../github";
 import type { IssueWrite, Store } from "../store";
 import { readTool, unwrap, type ReadTool } from "../tools/contract";
 
@@ -268,79 +268,17 @@ export class IssueQueue {
   }
 }
 
-export interface GitHubDeps {
-  apiUrl: string;
-  appId: string;
-  // The App's private key, PEM. GitHub issues PKCS#1, which WebCrypto cannot
-  // import.
-  key: string;
-  now: () => Date;
-}
-
-const TIMEOUT_MS = 20_000;
-// A token is replaced this long before GitHub says it expires.
-const TOKEN_MARGIN_MS = 5 * 60_000;
 // A lost response is retried within a minute, so the issue is among the newest.
 const FIND_RECENT = 30;
 
-// Talks to GitHub as the App. Each installation token is scoped down to issues
-// write on the one repository it writes to, whatever else the App holds.
+// Files issues as the App, with tokens scoped to issues write.
 export function githubApi(d: GitHubDeps): IssueApi {
-  const key: KeyObject = createPrivateKey(d.key);
-  // Keyed by owner/name.
-  const installations = new Map<string, number>();
-  const tokens = new Map<string, { value: string; expiresAt: number }>();
-
-  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  // GitHub allows at most 10 minutes, and backdating covers clock drift.
-  const jwt = () => {
-    const iat = Math.floor(d.now().getTime() / 1000) - 60;
-    const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iat, exp: iat + 540, iss: d.appId })}`;
-    return `${unsigned}.${sign("sha256", Buffer.from(unsigned), key).toString("base64url")}`;
-  };
-
-  const request = (method: string, path: string, auth: string, body?: unknown) =>
-    fetch(`${d.apiUrl}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${auth}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "ops-agent",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-
-  // A failure here is the App's configuration or an outage, retried either way.
-  const appCall = async (method: string, path: string, body?: unknown) => {
-    const res = await request(method, path, jwt(), body);
-    if (!res.ok) throw new Error(`GitHub ${method} ${path} answered ${res.status}: ${(await res.text()).slice(0, 500)}`);
-    return res.json();
-  };
-
-  const installationToken = async (repo: string) => {
-    const cached = tokens.get(repo);
-    if (cached && cached.expiresAt - TOKEN_MARGIN_MS > d.now().getTime()) return cached.value;
-    let installation = installations.get(repo);
-    if (installation === undefined) {
-      installation = ((await appCall("GET", `/repos/${repo}/installation`)) as { id: number }).id;
-      installations.set(repo, installation);
-    }
-    const t = (await appCall("POST", `/app/installations/${installation}/access_tokens`, {
-      repositories: [repo.split("/")[1]!],
-      permissions: { issues: "write" },
-    })) as { token: string; expires_at: string };
-    tokens.set(repo, { value: t.token, expiresAt: Date.parse(t.expires_at) });
-    return t.token;
-  };
+  const app = githubApp(d);
 
   const call = async (repo: string, method: string, path: string, body: unknown, onIssue: boolean) => {
-    const res = await request(method, `/repos/${repo}${path}`, await installationToken(repo), body);
+    const res = await app.call(repo, { issues: "write" }, method, path, body);
     if (res.ok) return res.json();
     const text = `GitHub ${method} /repos/${repo}${path} answered ${res.status}: ${(await res.text()).slice(0, 500)}`;
-    if (res.status === 401) tokens.delete(repo);
     // GitHub answers a rate limit with 403 as well as 429.
     const limited = res.status === 429 || (res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || res.headers.has("retry-after")));
     if (res.status === 401 || limited || res.status >= 500) throw new Error(text);

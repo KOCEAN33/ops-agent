@@ -67,7 +67,8 @@ discord:
   channelId: ""
   ownerId: ""
 
-# The GitHub App, IDs quoted. appId and gitopsRepos turn issues on. Each
+# The GitHub App, IDs quoted. appId and gitopsRepos turn issues and the
+# commit history tools on. Each
 # repository listed also gets a git-sync sidecar that keeps a clone current with
 # the App's contents read: the GitOps clones feed the read tools, the
 # instructions clone the operating instructions.
