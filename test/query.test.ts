@@ -102,6 +102,26 @@ test("logql reads the newest lines first over the last hour and cuts a long line
   expect(stream!.lines[1]).toEqual(["2026-10-26T02:59:40.000Z", "boot"]);
 });
 
+test("logql keeps the start and the end of a long line and says how much it left out", async () => {
+  const ns = (s: number) => String(BigInt(s) * 1_000_000_000n);
+  const start = 'level=error msg="render failed" command="helm template example-app';
+  const end = 'failing loading "https://example.com/values.schema.json": remote references are refused';
+  respond = ok({
+    resultType: "streams",
+    result: [{ stream: { namespace: "example-app" }, values: [[ns(nowS - 10), `${start} ${"--set a=b ".repeat(300)}${end}`]] }],
+  });
+  const out = (await loki.logql!.run({ query: '{namespace="example-app"} |= "render"' }, signal)) as { result: { lines: [string, string][] }[] };
+
+  const line = out.result[0]!.lines[0]![1];
+  expect(line.startsWith(start)).toBe(true);
+  expect(line.endsWith(end)).toBe(true);
+  expect(line.length).toBeLessThan(1_000);
+  // 3,000 characters of flags sit between the two parts.
+  const left = Number(/\[(\d+) characters left out\]/.exec(line)?.[1]);
+  expect(left).toBeGreaterThan(2_000);
+  expect(left).toBeLessThan(3_200);
+});
+
 test("logql returns a parsed query's lines as one stream, keeping structured metadata and leaving out parsed labels", async () => {
   const ns = (s: number) => String(BigInt(s) * 1_000_000_000n);
   const a = "reason=Killing msg=\"Stopping container web\"";

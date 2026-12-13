@@ -14,16 +14,16 @@ const seconds = (d: string) => {
   return Number(n) * SECONDS[unit as keyof typeof SECONDS];
 };
 
-const time = z
+export const time = z
   .string()
   .refine((s) => DURATION.test(s) || !Number.isNaN(Date.parse(s)), "a duration such as 30m, or an RFC 3339 timestamp")
   .describe("A duration before now, such as 30m or 2d, or an RFC 3339 timestamp.");
 
 // Unix seconds.
-const at = (t: string | undefined, now: Date, otherwise: number) =>
+export const at = (t: string | undefined, now: Date, otherwise: number) =>
   t === undefined ? now.getTime() / 1000 - otherwise : DURATION.test(t) ? now.getTime() / 1000 - seconds(t) : Date.parse(t) / 1000;
 
-const iso = (s: number) => new Date(s * 1000).toISOString();
+export const iso = (s: number) => new Date(s * 1000).toISOString();
 
 function range(start: string | undefined, end: string | undefined, now: Date) {
   const r = { start: at(start, now, 3_600), end: at(end, now, 0) };
@@ -34,6 +34,13 @@ function range(start: string | undefined, end: string | undefined, now: Date) {
 const MAX_SERIES = 50;
 const MAX_POINTS = 250;
 const MAX_LINE = 500;
+// What a longer line keeps. An error line often opens with the command that
+// failed and ends with the reason.
+const LINE_HEAD = 200;
+const LINE_TAIL = 300;
+
+const cutLine = (line: string) =>
+  line.length <= MAX_LINE ? line : `${line.slice(0, LINE_HEAD)} [${line.length - LINE_HEAD - LINE_TAIL} characters left out] ${line.slice(-LINE_TAIL)}`;
 
 async function get(base: string, path: string, params: Record<string, string>, signal: AbortSignal, what: string, headers?: Record<string, string>) {
   const res = await fetch(`${base}${path}?${new URLSearchParams(params)}`, { signal, headers });
@@ -72,7 +79,7 @@ function series(data: { resultType: string; result: unknown }) {
       return {
         labels: s.stream,
         lines: s.values!.map(([ns, line, meta]) => {
-          const out = [nsToIso(String(ns)), line.slice(0, MAX_LINE)];
+          const out = [nsToIso(String(ns)), cutLine(line)];
           return meta?.structuredMetadata ? [...out, meta.structuredMetadata] : out;
         }),
       };
@@ -125,7 +132,7 @@ const ns = (s: number) => String(BigInt(Math.round(s * 1000)) * 1_000_000n);
 export function lokiTools(d: QueryDeps): Record<string, ReadTool> {
   return {
     logql: readTool({
-      description: `Run a LogQL query against Loki. A log query returns the newest lines first, each cut to ${MAX_LINE} characters, under the streams' indexed labels. Fields a parser stage extracts stay in the line, not in labels. A metric query returns series.`,
+      description: `Run a LogQL query against Loki. A log query returns the newest lines first, under the streams' indexed labels. A line over ${MAX_LINE} characters keeps its first ${LINE_HEAD} and last ${LINE_TAIL} and says how many it left out: read the rest with a line_format stage such as | line_format "{{ __line__ | substr ${LINE_HEAD} 700 }}". Fields a parser stage extracts stay in the line, not in labels. A metric query returns series.`,
       input: z.object({
         query: z.string().max(2_000),
         start: time.optional().describe("Defaults to 1h."),
