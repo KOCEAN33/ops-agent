@@ -58,6 +58,25 @@ async function get(base: string, path: string, params: Record<string, string>, s
   throw new ToolError(`${what} answered ${res.status}: ${message}`, "Try a narrower query, or answer with what you have.");
 }
 
+const READY_TIMEOUT_MS = 5_000;
+
+// Whether each configured store answers a read with data: Prometheus holds a
+// scraped series, and Loki's read path answers. A store that is still
+// starting fails this, and so does one that cannot be reached.
+export async function sourcesReady(d: { prometheusUrl: string | null; lokiUrl: string | null }): Promise<boolean> {
+  const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
+  try {
+    const [prom] = await Promise.all([
+      d.prometheusUrl ? get(d.prometheusUrl, "/api/v1/query", { query: "count(up)" }, signal, "PromQL") : null,
+      d.lokiUrl ? get(d.lokiUrl, "/loki/api/v1/labels", {}, signal, "Loki") : null,
+    ]);
+    return prom === null || prom.result.length > 0;
+  } catch (e) {
+    console.error(JSON.stringify({ msg: "read sources not ready", error: String(e) }));
+    return false;
+  }
+}
+
 type Sample = [number | string, string, { structuredMetadata?: Record<string, string> }?];
 interface Series {
   metric?: Record<string, string>;

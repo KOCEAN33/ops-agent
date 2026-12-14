@@ -229,3 +229,88 @@ test("the monthly cap is announced once a month, however many turns it holds bac
   await until(() => refusals >= before + 2);
   expect(channelPosts()).toEqual([null]);
 });
+
+test("a turn waits for the read sources without spending an attempt", async () => {
+  const store = new Store(":memory:");
+  notify(store, "A", "alert");
+  let checks = 0;
+  const calls: string[] = [];
+  queue(
+    store,
+    async (t) => {
+      calls.push(t.text);
+      return answer(store, t);
+    },
+    // One attempt: a wait that spent it would end the turn unrun.
+    { maxAttempts: 1, ready: { check: async () => ++checks > 2, waitMs: 60_000 } },
+  );
+
+  await until(() => store.pending().length === 0);
+  expect(checks).toBe(3);
+  expect(calls).toEqual(["alert"]);
+  expect(store.nextPost()!.text).toBe("ok");
+});
+
+test("a turn runs without the read sources once it has waited the limit", async () => {
+  const store = new Store(":memory:");
+  notify(store, "A", "alert");
+  const started = Date.now();
+  let ranAfter = 0;
+  queue(
+    store,
+    async (t) => {
+      ranAfter = Date.now() - started;
+      return answer(store, t);
+    },
+    { ready: { check: async () => false, waitMs: 40 } },
+  );
+
+  await until(() => store.pending().length === 0);
+  expect(ranAfter).toBeGreaterThanOrEqual(40);
+});
+
+test("the wait for the read sources is spent once, not again on the next attempt", async () => {
+  const store = new Store(":memory:");
+  notify(store, "A", "alert");
+  const runs: number[] = [];
+  queue(
+    store,
+    async (t) => {
+      runs.push(Date.now());
+      if (runs.length === 1) throw new Error("model unavailable");
+      return answer(store, t);
+    },
+    { ready: { check: async () => false, waitMs: 150 } },
+  );
+
+  await until(() => store.pending().length === 0);
+  expect(runs[1]! - runs[0]!).toBeLessThan(100);
+});
+
+test("a wait for the read sources starts again after they have answered", async () => {
+  const store = new Store(":memory:");
+  let up = false;
+  const runs: number[] = [];
+  const q = queue(
+    store,
+    async (t) => {
+      runs.push(Date.now());
+      return answer(store, t);
+    },
+    { ready: { check: async () => up, waitMs: 60 } },
+  );
+  notify(store, "A", "first");
+  q.kick();
+  await until(() => runs.length === 1);
+  up = true;
+  notify(store, "B", "second");
+  q.kick();
+  await until(() => runs.length === 2);
+  up = false;
+  const down = Date.now();
+  notify(store, "C", "third");
+  q.kick();
+
+  await until(() => runs.length === 3);
+  expect(runs[2]! - down).toBeGreaterThanOrEqual(60);
+});

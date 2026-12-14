@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { lokiTools, promTools } from "../src/tools/query";
+import { lokiTools, promTools, sourcesReady } from "../src/tools/query";
 import { ToolError } from "../src/tools/contract";
 
 const seen: URL[] = [];
@@ -174,4 +174,29 @@ test("a LogQL query Loki rejects fails with Loki's message", async () => {
   const err = await loki.logql!.run({ query: "{" }, signal).catch((e: ToolError) => e) as ToolError;
   expect(err).toBeInstanceOf(ToolError);
   expect(err.message).toContain("syntax error");
+});
+
+const sources = { prometheusUrl: url, lokiUrl: url };
+const upCount = ok({ resultType: "vector", result: [{ metric: {}, value: [nowS, "42"] }] });
+
+test("the read sources are ready when Prometheus holds series and Loki answers", async () => {
+  respond = (req) => (new URL(req.url).pathname === "/api/v1/query" ? upCount() : Response.json({ status: "success", data: ["job"] }));
+  expect(await sourcesReady(sources)).toBe(true);
+  expect(seen.slice(-2).map((u) => u.pathname).sort()).toEqual(["/api/v1/query", "/loki/api/v1/labels"]);
+});
+
+test("the read sources are not ready while Prometheus holds no series", async () => {
+  respond = (req) =>
+    new URL(req.url).pathname === "/api/v1/query" ? ok({ resultType: "vector", result: [] })() : Response.json({ status: "success", data: [] });
+  expect(await sourcesReady(sources)).toBe(false);
+});
+
+test("the read sources are not ready while Loki refuses", async () => {
+  respond = (req) => (new URL(req.url).pathname === "/api/v1/query" ? upCount() : new Response("Ingester not ready", { status: 503 }));
+  expect(await sourcesReady(sources)).toBe(false);
+});
+
+test("a read source that is off does not hold the others back", async () => {
+  respond = (req) => (new URL(req.url).pathname === "/api/v1/query" ? upCount() : new Response(null, { status: 503 }));
+  expect(await sourcesReady({ prometheusUrl: url, lokiUrl: null })).toBe(true);
 });

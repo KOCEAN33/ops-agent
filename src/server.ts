@@ -9,7 +9,7 @@ import { githubApp } from "./github";
 import { gitopsHistoryTools, gitopsTools } from "./tools/gitops";
 import { githubApi, IssueQueue, issueRepositoryTool, issueSummaryTool } from "./owner/issues";
 import { kubeTools } from "./tools/kube";
-import { lokiTools, promTools } from "./tools/query";
+import { lokiTools, promTools, sourcesReady } from "./tools/query";
 import { TurnQueue } from "./queue";
 import { seedSpend } from "./seed";
 import { Store } from "./store";
@@ -67,6 +67,9 @@ const PARALLEL_TURNS = 4;
 // still fails waits for an outage to pass.
 const RETRY_MS = 60_000;
 const MAX_ATTEMPTS = 3;
+// The stores answer within a few minutes of a node reboot. A turn that waited
+// this long runs anyway, since a store may be the thing that is down.
+const SOURCES_WAIT_MS = 5 * 60_000;
 // A call that writes MAX_OUTPUT_TOKENS takes a few minutes.
 const STEP_TIMEOUT_MS = 10 * 60_000;
 // Each step resends the history, and the spend middleware reserves a call at
@@ -157,6 +160,7 @@ if (import.meta.main) {
     limit: PARALLEL_TURNS,
     retryMs: RETRY_MS,
     maxAttempts: MAX_ATTEMPTS,
+    ready: { check: () => sourcesReady(config), waitMs: SOURCES_WAIT_MS },
   });
   // Before any turn runs, so none spends against a month restarted at zero. A
   // new file holds no session, so a reply the gateway passes on meanwhile

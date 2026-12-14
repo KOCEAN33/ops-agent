@@ -11,6 +11,9 @@ export interface QueueDeps {
   // Wait before a failed or deferred turn runs again.
   retryMs: number;
   maxAttempts: number;
+  // check tells whether the read sources answer. A turn waits for them up to
+  // waitMs and then runs without them. Absent, a turn starts at once.
+  ready?: { check: () => Promise<boolean>; waitMs: number };
 }
 
 // Runs the pending turns in the store. Turns on one session run in order, so
@@ -21,6 +24,9 @@ export interface QueueDeps {
 export class TurnQueue {
   private running = new Set<number>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  // Since when the read sources have not answered, or null while they do.
+  // One wait covers an outage, so a store that stays down delays turns once.
+  private downSince: number | null = null;
 
   constructor(private d: QueueDeps) {}
 
@@ -56,13 +62,28 @@ export class TurnQueue {
     }
   }
 
+  // Right after a node reboot the metrics and log stores are still starting,
+  // and a turn run then investigates with empty reads.
+  private async attempt(turn: Turn): Promise<Awaited<ReturnType<QueueDeps["run"]>> | { skipped: "sources" }> {
+    const ready = this.d.ready;
+    if (ready) {
+      if (await ready.check()) this.downSince = null;
+      else {
+        const now = this.d.now().getTime();
+        this.downSince ??= now;
+        if (now - this.downSince < ready.waitMs) return { skipped: "sources" };
+      }
+    }
+    return this.d.run(turn);
+  }
+
   private start(turn: Turn) {
     this.running.add(turn.sessionId);
     const sessionId = turn.sessionId;
-    this.d
-      .run(turn)
+    this.attempt(turn)
       .then(
         (r) => {
+          if ("skipped" in r && r.skipped === "sources") this.d.store.defer(turn.id, this.d.now().getTime() + this.d.retryMs);
           if ("skipped" in r && r.skipped === "monthly-cap") {
             const now = this.d.now();
             this.d.store.defer(turn.id, now.getTime() + this.d.retryMs);
