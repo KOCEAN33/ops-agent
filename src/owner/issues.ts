@@ -27,7 +27,7 @@ const ISSUE_SUMMARY = "issue_summary";
 export function issueRepositoryTool(names: [string, ...string[]]): Record<string, ReadTool> {
   return {
     [ISSUE_REPOSITORY]: readTool({
-      description: `Record the GitOps repository that holds the root cause, so this alert group's issue opens there. The repositories: ${names.join(", ")}. Without a call, the issue opens on ${names[0]}.`,
+      description: `Record the GitOps repository that holds the root cause, so this alert group's issue opens there. The repositories: ${names.join(", ")}. Without a call, the issue opens on ${names[0]}. An issue already open stays where it is.`,
       input: z.object({ repo: z.enum(names) }),
       run: async () => ({ recorded: true }),
     }),

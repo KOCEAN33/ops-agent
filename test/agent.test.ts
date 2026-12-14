@@ -287,3 +287,23 @@ test("instructions are every markdown file but the README and the other alerts' 
   // git-sync creates its link only after the first sync.
   expect(await readInstructions(join(dir, "current"), "KubeJobFailed")).toBeNull();
 });
+
+test("the system prompt ends with where the session's issue is", async () => {
+  const m = model(() => "ok");
+  const d = deps(m);
+  const key = { alertname: "KubeJobFailed", namespace: "example-app" };
+  const system = (n: number) => String(m.doGenerateCalls[n]!.prompt.find((p) => p.role === "system")?.content);
+
+  const first = notify(d.store, key, "first alert");
+  await runTurn(d, first);
+  expect(system(0)).toEndWith("This alert group has no issue yet. Code opens one after this turn.");
+
+  // The first hand-off is queued, and GitHub has not numbered its issue.
+  await runTurn(d, notify(d.store, key, "second alert"));
+  expect(system(1)).toEndWith("This alert group's issue is being opened and has no number yet.");
+
+  d.store.fixIssueRepo(first.sessionId, "example-owner/example-platform");
+  d.store.setIssue(first.sessionId, 13);
+  await runTurn(d, notify(d.store, key, "third alert"));
+  expect(system(2)).toEndWith("This alert group's issue is example-platform#13. It stays on that repository, whatever issue_repository records.");
+});

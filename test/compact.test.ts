@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions, LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { z } from "zod";
+import { ANSWER_NOW } from "../src/agent/compact";
 import { runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
 import { Store } from "../src/store";
@@ -203,4 +204,58 @@ test("a summary cut by its token limit fails the attempt and is not stored", asy
   await expect(runTurn(cut, { id: turnId!, sessionId, text: "alert 3" })).rejects.toThrow();
   expect(store.summaries(sessionId)).toEqual([]);
   expect(store.pending()).toHaveLength(1);
+});
+
+test("a masked turn that ended without an answer keeps the start of its tool output", async () => {
+  const m = scripted();
+  const store = new Store(":memory:");
+  const d = deps(m, store, { maskBytes: 1, summaryBytes: Infinity });
+  // A turn cut after its tool call, as the spend cap leaves it.
+  const { turnId } = store.noteFiring({ alertname: "KubePodCrashLooping", namespace: "example-app" }, [String(fingerprint++)], "alert 1");
+  store.endTurn(
+    turnId!,
+    "budget",
+    [
+      { role: "user", content: [{ type: "text", text: "alert 1" }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "cut-1", toolName: "probe", input: { name: "x" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "cut-1", toolName: "probe", output: { type: "text", value: "o".repeat(OUTPUT_CHARS) } }] },
+    ],
+    "stopped",
+  );
+  await alert(d, "alert 2");
+  await alert(d, "alert 3");
+  await alert(d, "alert 4");
+
+  const results = toolResults(turnPrompts(m)[2]!);
+  expect(results).toHaveLength(3);
+  expect(results[0]!.startsWith("o".repeat(2_000))).toBe(true);
+  expect(results[0]!.length).toBeLessThan(2_200);
+  expect(results[0]).toContain("Call the tool again");
+  // An answered turn's output still goes whole to a marker.
+  expect(results[1]!.length).toBeLessThan(200);
+});
+
+test("a turn answered after the request for an answer is masked as an answered turn", async () => {
+  const m = scripted();
+  const store = new Store(":memory:");
+  const d = deps(m, store, { maskBytes: 1, summaryBytes: Infinity });
+  const { turnId } = store.noteFiring({ alertname: "KubePodCrashLooping", namespace: "example-app" }, [String(fingerprint++)], "alert 1");
+  store.endTurn(
+    turnId!,
+    "done",
+    [
+      { role: "user", content: [{ type: "text", text: "alert 1" }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "late-1", toolName: "probe", input: { name: "x" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "late-1", toolName: "probe", output: { type: "text", value: "o".repeat(OUTPUT_CHARS) } }] },
+      ANSWER_NOW,
+      { role: "assistant", content: [{ type: "text", text: "answered late" }] },
+    ],
+    "answered late",
+  );
+  await alert(d, "alert 2");
+  await alert(d, "alert 3");
+
+  const results = toolResults(turnPrompts(m)[1]!);
+  expect(results).toHaveLength(2);
+  expect(results[0]!.length).toBeLessThan(200);
 });
