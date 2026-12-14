@@ -108,6 +108,11 @@ function series(data: { resultType: string; result: unknown }) {
   return { resultType: data.resultType, result, ...(all.length > MAX_SERIES ? { omittedSeries: all.length - MAX_SERIES } : {}) };
 }
 
+interface RuleGroup {
+  name: string;
+  rules: { name: string; query: string; duration: number; labels: Record<string, string>; state: string; health: string; lastError?: string }[];
+}
+
 export function promTools(d: QueryDeps): Record<string, ReadTool> {
   return {
     promql: readTool({
@@ -141,6 +146,31 @@ export function promTools(d: QueryDeps): Record<string, ReadTool> {
         const params = { query, start: String(r.start), end: String(r.end), step: String(stepS) };
         const data = await get(d.url, "/api/v1/query_range", params, signal, "PromQL");
         return { query, start: iso(r.start), end: iso(r.end), step: `${stepS}s`, ...series(data) };
+      },
+    }),
+    alert_rule: readTool({
+      description:
+        "Read the alerting rules with an exact alert name: each one's expression, for duration, labels and state. Use it to see what an alert tests before reading its series.",
+      input: z.object({ name: z.string().max(200).describe("The alertname, such as KubeJobFailed.") }),
+      run: async ({ name }, signal) => {
+        // The filter is asked for and applied here too, since an older server ignores it.
+        const data = (await get(d.url, "/api/v1/rules", { type: "alert", "rule_name[]": name }, signal, "Prometheus")) as { groups: RuleGroup[] };
+        const rules = data.groups.flatMap((g) =>
+          g.rules
+            .filter((r) => r.name === name)
+            .map((r) => ({
+              group: g.name,
+              name,
+              expr: r.query,
+              for: `${r.duration}s`,
+              labels: r.labels,
+              state: r.state,
+              health: r.health,
+              ...(r.lastError ? { lastError: r.lastError } : {}),
+            })),
+        );
+        if (rules.length === 0) throw new ToolError(`no alerting rule is named ${name}`, "Check the name against the alert's alertname label, or answer with what you have.");
+        return { rules };
       },
     }),
   };

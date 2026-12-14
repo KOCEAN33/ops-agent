@@ -200,3 +200,33 @@ test("a read source that is off does not hold the others back", async () => {
   respond = (req) => (new URL(req.url).pathname === "/api/v1/query" ? upCount() : new Response(null, { status: 503 }));
   expect(await sourcesReady({ prometheusUrl: url, lokiUrl: null })).toBe(true);
 });
+
+const ruleGroups = {
+  groups: [
+    {
+      name: "example.rules",
+      rules: [
+        { name: "ExampleScanStale", query: "absent(example_scan_last_success_timestamp_seconds)", duration: 0, labels: { severity: "warning" }, annotations: { summary: "long text" }, state: "firing", health: "ok", type: "alerting" },
+        { name: "ExampleScanStaleSoon", query: "vector(1)", duration: 600, labels: {}, state: "inactive", health: "ok", type: "alerting" },
+      ],
+    },
+  ],
+};
+
+test("alert_rule returns the expression, for duration, labels and state of the rules with that exact name", async () => {
+  respond = ok(ruleGroups);
+  const out = await prom.alert_rule!.run({ name: "ExampleScanStale" }, signal);
+
+  expect(last().pathname).toBe("/api/v1/rules");
+  expect(last().searchParams.get("type")).toBe("alert");
+  expect(out).toEqual({
+    rules: [{ group: "example.rules", name: "ExampleScanStale", expr: "absent(example_scan_last_success_timestamp_seconds)", for: "0s", labels: { severity: "warning" }, state: "firing", health: "ok" }],
+  });
+});
+
+test("alert_rule fails with a next step when no rule has the name", async () => {
+  respond = ok(ruleGroups);
+  const err = (await prom.alert_rule!.run({ name: "NoSuchAlert" }, signal).catch((e: ToolError) => e)) as ToolError;
+  expect(err).toBeInstanceOf(ToolError);
+  expect(err.next).toBeString();
+});
