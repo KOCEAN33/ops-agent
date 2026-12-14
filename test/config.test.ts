@@ -165,3 +165,24 @@ test("a bare-number ID in config.yaml fails at start, since YAML rounds it", () 
 test("an empty config.yaml sets nothing", () => {
   expect(settingsFromYaml("")).toEqual({});
 });
+
+test("KUBE_EXTRA_KINDS lists the custom resources the Kubernetes tools read", () => {
+  const kinds = [
+    { group: "cert-manager.io", version: "v1", resource: "certificates" },
+    { group: "cert-manager.io", version: "v1", resource: "clusterissuers", clusterScoped: true },
+  ];
+  const c = loadConfig({ ...base, MODEL: "claude-sonnet-5-5", KUBE_EXTRA_KINDS: JSON.stringify(kinds) });
+  expect(c.kubeKinds).toEqual(kinds);
+  expect(loadConfig({ ...base, MODEL: "claude-sonnet-5-5" }).kubeKinds).toEqual([]);
+});
+
+test("KUBE_EXTRA_KINDS refuses the core group, which holds Secrets and ConfigMaps", () => {
+  const core = JSON.stringify([{ group: "", version: "v1", resource: "secrets" }]);
+  expect(() => loadConfig({ ...base, MODEL: "claude-sonnet-5-5", KUBE_EXTRA_KINDS: core })).toThrow(/KUBE_EXTRA_KINDS/);
+});
+
+test("KUBE_EXTRA_KINDS refuses a resource that could change the request path", () => {
+  const sub = JSON.stringify([{ group: "example.com", version: "v1", resource: "widgets/../../secrets" }]);
+  expect(() => loadConfig({ ...base, MODEL: "claude-sonnet-5-5", KUBE_EXTRA_KINDS: sub })).toThrow(/KUBE_EXTRA_KINDS/);
+  expect(() => loadConfig({ ...base, MODEL: "claude-sonnet-5-5", KUBE_EXTRA_KINDS: "certificates" })).toThrow(/KUBE_EXTRA_KINDS/);
+});

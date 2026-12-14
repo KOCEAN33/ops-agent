@@ -43,8 +43,16 @@ secret:
 prometheusUrl: ""
 lokiUrl: ""
 
+# Custom resources the Kubernetes read tools take beside their built-in kinds,
+# each with a read rule in the chart's ClusterRole. List only kinds whose
+# objects hold no inline secret: their fields reach the model through pattern
+# redaction alone. The core group is refused.
+extraReadKinds: []
+#   - { group: cert-manager.io, version: v1, resource: certificates }
+#   - { group: cert-manager.io, version: v1, resource: clusterissuers, clusterScoped: true }
+
 # The bindings to ClusterRole view and to the chart's ClusterRole for nodes,
-# persistentvolumes and storageclasses. Off, the chart renders no cluster-scoped
+# persistentvolumes, storageclasses and the extra read kinds. Off, the chart renders no cluster-scoped
 # object, and whoever deploys it grants the same access outside the release, as
 # a GitOps project that refuses cluster-scoped kinds requires.
 clusterRbac:

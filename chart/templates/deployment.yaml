@@ -10,6 +10,14 @@ digits and prints an App ID in exponent form. */ -}}
 {{- if and $v (not (kindIs "string" $v)) }}
 {{- fail (printf "%s must be a quoted string" $name) }}
 {{- end }}
+{{- end }}
+{{- /* The patterns the agent's own start check holds. RBAC reads "*" as every
+group or resource and "a/b" as a subresource, and the empty group is the core
+one, which holds Secrets and ConfigMaps. */ -}}
+{{- range .Values.extraReadKinds }}
+{{- if not (and (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString .group)) (regexMatch "^v[a-z0-9]+$" (toString .version)) (regexMatch "^[a-z0-9]+$" (toString .resource))) }}
+{{- fail (printf "extraReadKinds entry %s is not one custom resource: group, version and resource are lowercase names, and the core group is refused" (toJson .)) }}
+{{- end }}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -92,6 +100,10 @@ spec:
               value: {{ required "price.cacheRead is required with any price" .cacheRead | quote }}
             - name: PRICE_CACHE_WRITE
               value: {{ required "price.cacheWrite is required with any price" .cacheWrite | quote }}
+            {{- end }}
+            {{- with .Values.extraReadKinds }}
+            - name: KUBE_EXTRA_KINDS
+              value: {{ toJson . | quote }}
             {{- end }}
             {{- with .Values.prometheusUrl }}
             - name: PROMETHEUS_URL

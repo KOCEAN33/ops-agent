@@ -1,3 +1,6 @@
+import { z } from "zod";
+import type { ExtraKind } from "./tools/kube";
+
 // USD per million tokens, for the configured model.
 export interface Price {
   input: number;
@@ -23,6 +26,8 @@ export interface Config {
   spendSeedJob: string | null;
   // Each read source left unset turns its tools off.
   kube: { url: string; serviceAccount: boolean } | null;
+  // Custom resources the Kubernetes tools read beside their built-in kinds.
+  kubeKinds: ExtraKind[];
   prometheusUrl: string | null;
   lokiUrl: string | null;
   // Parent of the GitOps clones: owner/name is cloned at <gitopsDir>/<name>/current.
@@ -94,6 +99,26 @@ function kube(env: Env): Config["kube"] {
   return { url: `https://${host.includes(":") ? `[${host}]` : host}:${env.KUBERNETES_SERVICE_PORT ?? 443}`, serviceAccount: true };
 }
 
+// Each part joins the request path, so none may hold a slash. The core group
+// is empty and so refused: it holds Secrets and ConfigMaps.
+const extraKinds = z.array(
+  z.strictObject({
+    group: z.string().regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/),
+    version: z.string().regex(/^v[a-z0-9]+$/),
+    resource: z.string().regex(/^[a-z0-9]+$/),
+    clusterScoped: z.boolean().optional(),
+  }),
+);
+
+function kubeKinds(env: Env): ExtraKind[] {
+  if (!env.KUBE_EXTRA_KINDS) return [];
+  try {
+    return extraKinds.parse(JSON.parse(env.KUBE_EXTRA_KINDS));
+  } catch (e) {
+    throw new Error(`KUBE_EXTRA_KINDS is not a JSON list of {group, version, resource, clusterScoped?}: ${e instanceof z.ZodError ? z.prettifyError(e) : String(e)}`);
+  }
+}
+
 const DISCORD_VARS = ["DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID", "DISCORD_OWNER_ID"];
 
 // Any DISCORD_* set means all three, so a half-configured bot fails the start.
@@ -148,6 +173,7 @@ const YAML_VARS: [string, string][] = [
   ["monthlyCapUsd", "MONTHLY_CAP_USD"],
   ["prometheusUrl", "PROMETHEUS_URL"],
   ["lokiUrl", "LOKI_URL"],
+  ["extraReadKinds", "KUBE_EXTRA_KINDS"],
   ["linkAllowlist", "LINK_ALLOWLIST"],
   ["discord.channelId", "DISCORD_CHANNEL_ID"],
   ["discord.ownerId", "DISCORD_OWNER_ID"],
@@ -170,7 +196,7 @@ export function settingsFromYaml(text: string): Env {
     const v = path.split(".").reduce<any>((o, k) => o?.[k], root);
     if (v === undefined || v === null || v === "") continue;
     if (ID_PATHS.has(path) && typeof v !== "string") throw new Error(`${path} in config.yaml must be quoted`);
-    env[name] = Array.isArray(v) ? v.join(",") : String(v);
+    env[name] = name === "KUBE_EXTRA_KINDS" ? JSON.stringify(v) : Array.isArray(v) ? v.join(",") : String(v);
   }
   return env;
 }
@@ -193,6 +219,7 @@ export function loadConfig(env: Env = process.env): Config {
     metricsPort: env.METRICS_PORT ? Number(env.METRICS_PORT) : null,
     spendSeedJob: env.SPEND_SEED_JOB || null,
     kube: kube(env),
+    kubeKinds: kubeKinds(env),
     prometheusUrl: url(env.PROMETHEUS_URL),
     lokiUrl: url(env.LOKI_URL),
     gitopsDir: gitopsDir(env, repos),

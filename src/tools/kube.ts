@@ -9,9 +9,18 @@ export interface KubeConn {
   ca?: string;
 }
 
-// The kinds the agent reads. ClusterRole `view` covers the namespaced ones and
-// a second ClusterRole the cluster-scoped ones (docs/design/shape.md, Tools).
-// Secrets and ConfigMaps are left out, so a read never asks for them.
+// A custom resource the deployment lets the agent read, beside the built-in
+// kinds. The model names it as resource.group.
+export interface ExtraKind {
+  group: string;
+  version: string;
+  resource: string;
+  clusterScoped?: boolean;
+}
+
+// The built-in kinds the agent reads. ClusterRole `view` covers the namespaced
+// ones and a second ClusterRole the cluster-scoped ones (docs/design/shape.md,
+// Tools). Secrets and ConfigMaps are left out, so a read never asks for them.
 const KINDS = {
   pods: { api: "api/v1", namespaced: true },
   events: { api: "api/v1", namespaced: true },
@@ -30,8 +39,11 @@ const KINDS = {
   storageclasses: { api: "apis/storage.k8s.io/v1", namespaced: false },
 } as const;
 
-type Kind = keyof typeof KINDS;
-const kind = z.enum(Object.keys(KINDS) as [Kind, ...Kind[]]);
+interface KindPath {
+  api: string;
+  resource: string;
+  namespaced: boolean;
+}
 
 // Kubernetes object names. The patterns also keep a slash out of the request
 // path, so a name cannot reach a subresource such as pods/log.
@@ -76,10 +88,8 @@ async function send(c: KubeConn, path: string, signal: AbortSignal, accept: stri
   throw new ToolError(`the Kubernetes API answered ${res.status}: ${message}`, "Check the arguments, or answer with what you have.");
 }
 
-function path(k: Kind, ns: string | undefined): string {
-  const { api, namespaced } = KINDS[k];
-  return namespaced && ns ? `${api}/namespaces/${ns}/${k}` : `${api}/${k}`;
-}
+const path = ({ api, resource, namespaced }: KindPath, ns: string | undefined) =>
+  namespaced && ns ? `${api}/namespaces/${ns}/${resource}` : `${api}/${resource}`;
 
 // Env values can hold credentials set inline, so only their names reach the
 // model. valueFrom only names a source and stays.
@@ -102,20 +112,27 @@ interface Table {
   metadata?: { continue?: string };
 }
 
-export function kubeTools(c: KubeConn): Record<string, ReadTool> {
+export function kubeTools(c: KubeConn, extra: ExtraKind[] = []): Record<string, ReadTool> {
+  const kinds: Record<string, KindPath> = {
+    ...Object.fromEntries(Object.entries(KINDS).map(([resource, k]) => [resource, { ...k, resource }])),
+    ...Object.fromEntries(
+      extra.map((e) => [`${e.resource}.${e.group}`, { api: `apis/${e.group}/${e.version}`, resource: e.resource, namespaced: !e.clusterScoped }]),
+    ),
+  };
+  const kind = z.enum(Object.keys(kinds) as [string, ...string[]]);
   return {
     kube_get: readTool({
-      description: "Read one Kubernetes object in full. Env values come back redacted, and an annotation over 500 characters as its length.",
+      description: "Read one Kubernetes object in full. Env values come back redacted, and an annotation over 500 characters as its length. A kind with a dot is a custom resource, named resource.group.",
       input: z.object({
         kind,
         namespace: namespace.optional().describe("Required for namespaced kinds."),
         name,
       }),
       run: async ({ kind: k, namespace: ns, name: n }, signal) => {
-        if (KINDS[k].namespaced && !ns) {
+        if (kinds[k]!.namespaced && !ns) {
           throw new ToolError(`${k} are namespaced, and no namespace was given`, "Call again with the namespace.");
         }
-        const obj = (await request(c, `${path(k, ns)}/${n}`, signal)) as { metadata?: Record<string, unknown> };
+        const obj = (await request(c, `${path(kinds[k]!, ns)}/${n}`, signal)) as { metadata?: Record<string, unknown> };
         const meta = { ...obj.metadata };
         delete meta.managedFields;
         if (meta.annotations) {
@@ -143,13 +160,13 @@ export function kubeTools(c: KubeConn): Record<string, ReadTool> {
         // The server renders the table, so columns follow each kind's kubectl view.
         const t = (await request(
           c,
-          `${path(k, ns)}?${query}`,
+          `${path(kinds[k]!, ns)}?${query}`,
           signal,
           "application/json;as=Table;v=v1;g=meta.k8s.io",
         )) as Table;
         // kubectl shows priority 0 columns unless asked for its wide view.
         const shown = t.columnDefinitions.flatMap((d, i) => (d.priority === 0 ? [i] : []));
-        const allNamespaces = KINDS[k].namespaced && !ns;
+        const allNamespaces = kinds[k]!.namespaced && !ns;
         return {
           columns: [...(allNamespaces ? ["Namespace"] : []), ...shown.map((i) => t.columnDefinitions[i]!.name)],
           rows: t.rows.map((r) => [

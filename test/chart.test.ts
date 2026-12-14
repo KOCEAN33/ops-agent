@@ -289,3 +289,44 @@ test.skipIf(!helm)("an enabled dashboard is a ConfigMap the sidecar loads, whose
   expect(used.length).toBeGreaterThan(0);
   for (const name of used) expect(exported).toContain(name);
 });
+
+const extraReadKinds = [
+  { group: "cert-manager.io", version: "v1", resource: "certificates" },
+  { group: "cert-manager.io", version: "v1", resource: "clusterissuers", clusterScoped: true },
+];
+
+test.skipIf(!helm)("each extra read kind gets a read rule in the ClusterRole and reaches the agent as KUBE_EXTRA_KINDS", () => {
+  const { docs, error } = render({ ...example, extraReadKinds });
+  expect(error).toBe("");
+  expect(one(docs, "ClusterRole").rules.slice(2)).toEqual([
+    { apiGroups: ["cert-manager.io"], resources: ["certificates"], verbs: ["get", "list", "watch"] },
+    { apiGroups: ["cert-manager.io"], resources: ["clusterissuers"], verbs: ["get", "list", "watch"] },
+  ]);
+  const env = one(docs, "Deployment").spec.template.spec.containers.find((c: any) => c.name === "ops-agent").env as { name: string; value?: string }[];
+  expect(JSON.parse(env.find((e) => e.name === "KUBE_EXTRA_KINDS")!.value!)).toEqual(extraReadKinds);
+});
+
+test.skipIf(!helm)("without extra read kinds the agent gets no KUBE_EXTRA_KINDS", () => {
+  const env = one(render(example).docs, "Deployment").spec.template.spec.containers.flatMap((c: any) => c.env ?? []) as { name: string }[];
+  expect(env.some((e) => e.name === "KUBE_EXTRA_KINDS")).toBe(false);
+});
+
+test.skipIf(!helm)("the chart refuses an extra read kind in the core group", () => {
+  const { error } = render({ ...example, extraReadKinds: [{ group: "", version: "v1", resource: "secrets" }] });
+  expect(error).toContain("extraReadKinds");
+});
+
+test.skipIf(!helm)("the chart refuses an extra read kind that RBAC would read as more than one custom resource", () => {
+  const bad = [
+    { group: "*", version: "v1", resource: "secrets" },
+    { group: "example.com", version: "v1", resource: "*" },
+    { group: "example.com", version: "v1", resource: "widgets/status" },
+    { group: "example.com", resource: "widgets" },
+  ];
+  for (const kind of bad) expect(render({ ...example, extraReadKinds: [kind] }).error).toContain("extraReadKinds");
+});
+
+test.skipIf(!helm)("with clusterRbac off, the chart still refuses an extra read kind in the core group", () => {
+  const { error } = render({ ...example, clusterRbac: { enabled: false }, extraReadKinds: [{ group: "", version: "v1", resource: "secrets" }] });
+  expect(error).toContain("extraReadKinds");
+});

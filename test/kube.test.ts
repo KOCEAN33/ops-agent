@@ -183,3 +183,31 @@ test("kube_logs with no previous run fails with the API's reason and a next step
   expect(err.message).toContain("previous terminated container");
   expect(err.next).toBeString();
 });
+
+const extra = kubeTools({ url: server.url.href.replace(/\/$/, ""), token: async () => "sa-token" }, [
+  { group: "cert-manager.io", version: "v1", resource: "certificates" },
+  { group: "cert-manager.io", version: "v1", resource: "clusterissuers", clusterScoped: true },
+]);
+
+test("kube_get reads a custom resource the deployment lists, under its group and version", async () => {
+  respond = () => Response.json({ kind: "Certificate", metadata: { name: "web-tls", namespace: "example-app" }, spec: { renewBefore: "360h" } });
+  const out = await extra.kube_get!.run({ kind: "certificates.cert-manager.io", namespace: "example-app", name: "web-tls" }, signal);
+
+  expect(last().path).toBe("/apis/cert-manager.io/v1/namespaces/example-app/certificates/web-tls");
+  expect(out).toMatchObject({ spec: { renewBefore: "360h" } });
+});
+
+test("kube_list lists a listed cluster-scoped custom resource without a namespace", async () => {
+  respond = () => Response.json({ columnDefinitions: [{ name: "Name", priority: 0 }], rows: [{ cells: ["example-issuer"] }] });
+  const out = await extra.kube_list!.run({ kind: "clusterissuers.cert-manager.io", namespace: "example-app" }, signal);
+
+  expect(last().path).toBe("/apis/cert-manager.io/v1/clusterissuers");
+  expect(out).toEqual({ columns: ["Name"], rows: [["example-issuer"]] });
+});
+
+test("a custom resource the deployment does not list is a bad argument", () => {
+  const args = { kind: "applications.argoproj.io", namespace: "example-app", name: "web" };
+  expect(extra.kube_get!.input.safeParse(args).success).toBe(false);
+  expect(tools.kube_get!.input.safeParse({ ...args, kind: "certificates.cert-manager.io" }).success).toBe(false);
+  expect(extra.kube_get!.input.safeParse({ ...args, kind: "certificates.cert-manager.io" }).success).toBe(true);
+});

@@ -98,11 +98,14 @@ async function readTools(c: Config, now: () => Date): Promise<Record<string, Rea
   const names = c.gitopsRepos.map((r) => r.split("/")[1]!) as [string, ...string[]];
   return {
     ...(k &&
-      kubeTools({
-        url: k.url,
-        token: async () => (k.serviceAccount ? (await Bun.file(`${SERVICE_ACCOUNT}/token`).text()).trim() : null),
-        ca: k.serviceAccount ? await Bun.file(`${SERVICE_ACCOUNT}/ca.crt`).text() : undefined,
-      })),
+      kubeTools(
+        {
+          url: k.url,
+          token: async () => (k.serviceAccount ? (await Bun.file(`${SERVICE_ACCOUNT}/token`).text()).trim() : null),
+          ca: k.serviceAccount ? await Bun.file(`${SERVICE_ACCOUNT}/ca.crt`).text() : undefined,
+        },
+        c.kubeKinds,
+      )),
     ...(c.prometheusUrl && promTools({ url: c.prometheusUrl, now })),
     ...(c.lokiUrl && lokiTools({ url: c.lokiUrl, now })),
     ...(c.gitopsDir && gitopsTools(c.gitopsDir, names)),
