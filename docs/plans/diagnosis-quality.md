@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 8 first, which measures every change since its baseline. 9 waits for a real alert, and 12 depends on nothing.
+Order: 11 first. 9 waits for a real alert, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -18,9 +18,15 @@ Stops, each a question for the owner:
 
 ### 8. Compare with the eval baseline
 
-The baseline, before any change to a prompt, tool or model, is 22 of 24 passed at commit 6dd8c5e: 3 trials of each of the 8 cases, `runs/2026-12-22T145916.542Z.json` in the evals repository. One case passed 1 of 3 and the other seven 3 of 3. Its two failures recommend raising a limit instead of fixing what reaches it, and both grades are checked by hand. Two of the 8 cases come from one incident.
+The changes pass as often as the baseline: 22 of 24 on `claude-sonnet-5-6` at commit f266263 (`runs/2026-12-22T163502.669Z.json` in the evals repository) against 22 of 24 at 6dd8c5e (`runs/2026-12-22T145916.542Z.json`), each 3 trials of the same 8 cases. The run cost 6.09 USD against 12.02, and its trials took 1,918 seconds in total against 1,368. A run needs a cap of 12.
 
-Ask the owner before the run: the approval for the baseline covered that run alone (owner 5a50df08 2026-12-22 23:58). The owner's standards also ask for an eval run on each model a fallback can reach, about as much again, so ask for both at once: one run on `claude-sonnet-5-6` and one with `MODEL=claude-sonnet-5`, the fallback of both listed Sonnet models. The API takes this agent's requests on both. Run the same cases, trials and instructions commit (`docs/guides/evals.md`) without `--record` and compare the pass counts. Each run costs about 12 USD and needs a cap of 18, since a trial starts only with 6 USD left. Runs use the API key in the `.env` for local runs, never the production key.
+Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
+
+### 11. Keep the summary when repeated calls cut the reads
+
+Both failures of the second run, and one passing trial of the baseline, recorded no `issue_summary`, so the issue had no fix section and opened on the default repository. In the two failures, two repeated identical calls set tool choice `none` for the next step, that step ended without text, and the request for an answer allows no tool either, so the model could no longer record a summary. In one of them both repeats came in one step, before the model could read the first one's error.
+
+Let the model still call `issue_summary` once reads are cut and none is recorded, and count repeats in one step once. Done when tests cover both, and an eval run, which needs the owner's yes, has a fix section in all 24 issues and passes at least 22.
 
 ### 9. Confirm on a real alert
 
