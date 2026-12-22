@@ -48,3 +48,12 @@ test("a private key block cut before its begin line, as a log tail is, is redact
     "[redacted private key]\\n[redacted private key]",
   );
 });
+
+test("a secret on the line after its key is redacted, and a nested key there is not", () => {
+  expect(redact("password:\n  hunter2\nport: 80")).toBe("password:\n  [redacted]\nport: 80");
+  expect(redact("Authorization: Bearer\n  abc123")).toBe("Authorization: Bearer\n  [redacted]");
+  expect(redact("secret:\n  secretName: web-tls")).toBe("secret:\n  secretName: web-tls");
+  expect(redact("type: basic\nusername: app")).toBe("type: basic\nusername: app");
+  // On the key's own line the value stands, whatever follows it.
+  expect(redact("token: hunter2: refused")).not.toContain("hunter2");
+});

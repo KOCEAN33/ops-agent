@@ -2,7 +2,8 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { GitHubApp } from "../github";
-import { readTool, ToolError, type ReadTool } from "./contract";
+import { redact } from "../redact";
+import { MAX_RESULT_CHARS, readTool, ToolError, wrap, type ReadTool } from "./contract";
 import { at, iso, time } from "./query";
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -81,6 +82,25 @@ async function text(file: string, path: string) {
   return redactSecrets(t);
 }
 
+// The lines of a file from offset on, as many as limit and one result allow.
+// Redaction runs on the whole file, since a line taken from inside a secret
+// does not show that it is one.
+function lines(path: string, whole: string, offset: number, limit = Infinity) {
+  const all = redact(whole).split(/(?<=\n)/);
+  if (offset > all.length) throw new ToolError(`${path} has ${all.length} lines`, "Call again with an offset inside the file.");
+  const part = (end: number) => ({
+    path,
+    ...(offset > 1 || end < all.length ? { lines: `${offset}-${end} of ${all.length}` } : {}),
+    ...(end < all.length ? { more: `Call again with offset ${end + 1} for the next lines.` } : {}),
+    content: all.slice(offset - 1, end).join(""),
+  });
+  let end = Math.min(all.length, offset - 1 + limit);
+  // Halving finds a fit in few tries, and a result down to one line stands: the
+  // contract cuts a line too long for it.
+  while (end > offset && wrap(part(end)).length > MAX_RESULT_CHARS) end = offset + Math.floor((end - offset) / 2);
+  return part(end);
+}
+
 // dir holds one clone per repository, at <dir>/<name>/current. names are the
 // repository names without their owner, so the model never sees an owner.
 export function gitopsTools(dir: string, names: [string, ...string[]]): Record<string, ReadTool> {
@@ -89,11 +109,16 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
   const listed = names.join(", ");
   return {
     gitops_read: readTool({
-      description: `Read a file or list a directory in a GitOps repository at main. The repositories: ${listed}. Paths are relative to the repository root, and an empty path lists the root.`,
-      input: z.object({ repo, path: z.string().max(500) }),
-      run: async ({ repo, path }) => {
+      description: `Read a file or list a directory in a GitOps repository at main. The repositories: ${listed}. Paths are relative to the repository root, and an empty path lists the root. A file too long for one result stops at a line and says which offset to read next. For the lines around a gitops_search match, give an offset and a limit.`,
+      input: z.object({
+        repo,
+        path: z.string().max(500),
+        offset: z.number().int().min(1).optional().describe("The first line to return, counted from 1. Defaults to 1."),
+        limit: z.number().int().min(1).optional().describe("Lines to return. Defaults to as many as fit."),
+      }),
+      run: async ({ repo, path, offset = 1, limit }) => {
         const { real, rel } = await resolve(root(repo), path);
-        if (!(await stat(real)).isDirectory()) return { path: rel, content: await text(real, rel) };
+        if (!(await stat(real)).isDirectory()) return lines(rel, await text(real, rel), offset, limit);
         const all = (await readdir(real, { withFileTypes: true }))
           .filter((e) => e.name !== ".git")
           .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
@@ -118,13 +143,18 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
         const matches: { path: string; line: number; text: string }[] = [];
         for (const file of (await walk(top, real)).sort()) {
           if (signal.aborted) break;
-          const lines = (await text(join(top, file), file).catch(() => "")).split("\n");
-          for (const [i, line] of lines.entries()) {
-            if (!line.toLowerCase().includes(want)) continue;
+          const whole = await text(join(top, file), file).catch(() => "");
+          if (!whole.toLowerCase().includes(want)) continue;
+          // The match runs on the line before pattern redaction, which hides the
+          // name in a line such as `existingSecret: name`. A line inside a
+          // private key is blank after it and stays out.
+          const shown = redact(whole).split("\n");
+          for (const [i, line] of whole.split("\n").entries()) {
+            if (!line.toLowerCase().includes(want) || !shown[i]) continue;
             if (matches.length === MAX_MATCHES) {
               return { matches, more: `Stopped at ${MAX_MATCHES} matches. Search a narrower path or a longer text.` };
             }
-            matches.push({ path: file, line: i + 1, text: line.slice(0, MAX_LINE) });
+            matches.push({ path: file, line: i + 1, text: shown[i].slice(0, MAX_LINE) });
           }
         }
         return { matches };

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitopsTools } from "../src/tools/gitops";
-import { ToolError } from "../src/tools/contract";
+import { ToolError, unwrap, wrap } from "../src/tools/contract";
 
 const outside = await mkdtemp(join(tmpdir(), "gitops-outside-"));
 // Two clones laid out as the sync sidecars leave them: <dir>/<name>/current.
@@ -69,6 +69,61 @@ test("a repository off the configured list is a bad argument", () => {
 
 test("gitops_read returns a file's content", async () => {
   expect(await read("apps/example-app/deployment.yaml")).toMatchObject({ content: expect.stringContaining("memory: 512Mi") });
+});
+
+interface Part {
+  content: string;
+  lines?: string;
+  more?: string;
+}
+const part = async (path: string, range: { offset?: number; limit?: number }) =>
+  (await tools.gitops_read!.run({ repo: "example-apps", path, ...range }, signal)) as Part;
+
+test("gitops_read returns the lines asked for and says which file lines they are", async () => {
+  const path = "apps/example-app/deployment.yaml";
+  expect(await part(path, { offset: 2, limit: 2 })).toMatchObject({ content: "spec:\n  resources:\n", lines: "2-3 of 5", more: expect.stringContaining("offset 4") });
+  const end = await part(path, { offset: 4 });
+  expect(end).toMatchObject({ content: "    limits:\n      memory: 512Mi\n", lines: "4-5 of 5" });
+  expect(end.more).toBeUndefined();
+  const err = (await part(path, { offset: 6 }).catch((e: ToolError) => e)) as ToolError;
+  expect(err).toBeInstanceOf(ToolError);
+  expect(err.message).toContain("5 lines");
+});
+
+test("a file over the result limit comes in parts that reach the model whole and join back into the file", async () => {
+  // Escaping makes this file far longer as JSON than on disk.
+  const file = Array.from({ length: 2_000 }, (_, i) => `- "<${i}>": "value"\n`).join("");
+  await writeFile(join(root, "apps/large.yaml"), file);
+  let joined = "";
+  let offset: number | undefined = 1;
+  while (offset !== undefined) {
+    // A result the contract cut holds no JSON.
+    const p = unwrap(wrap(await part("apps/large.yaml", { offset }))) as Part;
+    expect(p).toBeDefined();
+    joined += p.content;
+    const next: string | undefined = p.more && /offset (\d+)/.exec(p.more)![1];
+    offset = next === undefined ? undefined : Number(next);
+  }
+  expect(joined).toBe(file);
+});
+
+test("a range that starts inside a secret shows none of it", async () => {
+  expect((await part("apps/example-app/secret.yaml", { offset: 14, limit: 1 })).content).toBe("    [redacted]\n");
+  const key = ["-----BEGIN PRIVATE KEY-----", ...Array.from({ length: 9 }, () => "c2VjcmV0a2V5"), "-----END PRIVATE KEY-----"].join("\n");
+  await writeFile(join(root, "apps/key.txt"), `${key}\nafter\n`);
+  for (let offset = 1; offset <= 2; offset++) expect((await part("apps/key.txt", { offset })).content).not.toContain("c2VjcmV0a2V5");
+  expect((await search("c2VjcmV0a2V5")).matches).toEqual([]);
+});
+
+test("redaction keeps a file's lines, and a key under a secret's name stays searchable", async () => {
+  const key = ["-----BEGIN PRIVATE KEY-----", "c2VjcmV0a2V5", "c2VjcmV0a2V5", "-----END PRIVATE KEY-----"];
+  await writeFile(join(root, "apps/volume.yaml"), [...key, "type: basic", "username: app", "secret:", "  secretName: web-tls", ""].join("\n"));
+
+  expect((await search("secretName")).matches).toEqual([{ path: "apps/volume.yaml", line: 8, text: "  secretName: web-tls" }]);
+  expect((await search("username")).matches).toEqual([{ path: "apps/volume.yaml", line: 6, text: "username: app" }]);
+  await writeFile(join(root, "apps/values.yaml"), "existingSecret: example-admin\n");
+  expect((await search("example-admin")).matches).toEqual([{ path: "apps/values.yaml", line: 1, text: "existingSecret: [redacted]" }]);
+  expect(await part("apps/volume.yaml", { offset: 7 })).toMatchObject({ lines: "7-8 of 8", content: "secret:\n  secretName: web-tls\n" });
 });
 
 test("gitops_read lists a directory, marking subdirectories and hiding .git", async () => {
