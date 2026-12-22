@@ -10,7 +10,7 @@ import { checkout, localHistory, replayTools, type Miss } from "./replay";
 import { readInstructions, runTurn, type AgentDeps } from "../src/agent/turn";
 import { loadConfig, price, settingsFromYaml } from "../src/config";
 import { Metrics } from "../src/metrics";
-import { issueBody, issueRepositoryTool, issueSummaryTool } from "../src/owner/issues";
+import { issueBody, issueSummaryTool } from "../src/owner/issues";
 import { Store } from "../src/store";
 import { gitopsHistoryTools, gitopsTools } from "../src/tools/gitops";
 import { kubeTools } from "../src/tools/kube";
@@ -104,8 +104,7 @@ async function runTrial(name: string, c: Case, trial: number, dir: string): Prom
       ...gitopsHistoryTools(localHistory(c, EVAL_CLONES!), repos, now),
       // The trial's store holds its own session alone.
       ...sessionTools(store),
-      ...issueRepositoryTool(listed),
-      ...issueSummaryTool(),
+      ...issueSummaryTool(listed),
     },
     stepTimeoutMs: STEP_TIMEOUT_MS,
     compaction: { maskBytes: Infinity, summaryBytes: Infinity },

@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { z } from "zod";
 import { runTurn, type AgentDeps } from "../src/agent/turn";
-import { GoneIssue, githubApi, IssueQueue, issueRepositoryTool, issueSummaryTool, Refused, type Handoff, type IssueApi } from "../src/owner/issues";
+import { GoneIssue, githubApi, IssueQueue, issueSummaryTool, Refused, type Handoff, type IssueApi } from "../src/owner/issues";
 import { Metrics } from "../src/metrics";
 import { Outbox, type DiscordApi } from "../src/owner/discord";
 import { Store } from "../src/store";
@@ -110,20 +110,22 @@ function setup(linkHosts: string[] = []) {
   return { store, queue, ...github };
 }
 
-const recordTool = issueRepositoryTool(["example-apps", "example-platform", "example-hosts"]);
-const name = (repo: string) => ({ tool: "issue_repository", input: { repo } });
-
-const summaryTool = issueSummaryTool();
-const summary = (symptom: string, cause: string, title = "example title") => ({ tool: "issue_summary", input: { title, symptom, cause } });
+const summaryTool = issueSummaryTool(["example-apps", "example-platform", "example-hosts"]);
+const fix = { recommended: "Raise the job's memory limit.", alternatives: ["Split the job: slower, but needs no more memory."], confirm: "The next run succeeds." };
+const summary = (symptom: string, cause: string, over: Record<string, unknown> = {}) => ({
+  tool: "issue_summary",
+  input: { title: "example title", symptom, cause, fix, repo: "example-apps", ...over },
+});
+const named = (repo: string) => summary("symptom", "cause", { repo });
 
 // The text under each `### ` heading of an issue body, keyed by the heading.
 function sections(body: string): Record<string, string> {
   return Object.fromEntries(
-    [...body.matchAll(/^### (.+)\n\n([\s\S]*?)(?=\n\n### |\n\n<!--|$)/gm)].map((m) => [m[1]!, m[2]!]),
+    [...body.matchAll(/^### (.+)\n\n([\s\S]*?)(?=\n\n### |\n\n<!--)/gm)].map((m) => [m[1]!, m[2]!]),
   );
 }
 
-test("the issue holds the symptom and cause the model recorded, and no stopgap while none ran", async () => {
+test("the issue holds the symptom, cause and fix the model recorded, and no stopgap while none ran", async () => {
   const { store, queue, issues } = setup();
   await turn(store, "alert", model("answer", summary("The backup job failed twice.", "The job ran out of memory.")), summaryTool);
   await queue.flush();
@@ -133,8 +135,39 @@ test("the issue holds the symptom and cause the model recorded, and no stopgap w
   expect(sections(issues[0]!.body)).toEqual({
     증상: "The backup job failed twice.",
     원인: "The job ran out of memory.",
+    "해결 방안": [
+      "**권장**",
+      "Raise the job's memory limit.",
+      "**대안**",
+      "- Split the job: slower, but needs no more memory.",
+      "**확인 방법**",
+      "The next run succeeds.",
+    ].join("\n\n"),
     조치: "임시 조치 없음.",
   });
+  expect([...issues[0]!.body.matchAll(/^### (.+)$/gm)].map((m) => m[1])).toEqual(["증상", "원인", "해결 방안", "조치"]);
+});
+
+test("a summary without an alternative or a repository is refused", async () => {
+  for (const over of [{ fix: { ...fix, alternatives: [] } }, { repo: undefined }]) {
+    const { store, queue, issues } = setup();
+    await turn(store, "alert", model("answer", summary("symptom", "refused cause", over)), summaryTool);
+    await queue.flush();
+    expect(sections(issues[0]!.body).원인).toBe("answer");
+  }
+});
+
+test("a line break the model wrote as a backslash and an n is a line break in the issue", async () => {
+  const { store, queue, issues } = setup();
+  const recorded = summary("- one\\n- two", "first\\n\\nsecond", { fix: { ...fix, recommended: "a\\nb", alternatives: ["c\\nd"] } });
+  await turn(store, "alert", model("answer", recorded), summaryTool);
+  await queue.flush();
+
+  const s = sections(issues[0]!.body);
+  expect(s.증상).toBe("- one\n- two");
+  expect(s.원인).toBe("first\n\nsecond");
+  // A later line of an alternative stays inside its list item.
+  expect(s["해결 방안"]).toContain("a\nb\n\n**대안**\n\n- c\n  d\n");
 });
 
 test("the title the model recorded in the first turn names the alert's Discord thread", async () => {
@@ -146,7 +179,7 @@ test("the title the model recorded in the first turn names the alert's Discord t
     typing: async () => {},
     archive: async () => {},
   };
-  await turn(store, "alert", model("answer", summary("symptom", "cause", "backup job runs out of memory")), summaryTool);
+  await turn(store, "alert", model("answer", summary("symptom", "cause", { title: "backup job runs out of memory" })), summaryTool);
   await new Outbox({ store, api: discord, channelId: "100", linkHosts: new Set() }).flush();
 
   expect(names).toEqual([
@@ -157,7 +190,7 @@ test("the title the model recorded in the first turn names the alert's Discord t
 
 test("a summary without a title is refused", async () => {
   const { store, queue, issues } = setup();
-  const untitled = { tool: "issue_summary", input: { symptom: "untitled symptom", cause: "untitled cause" } };
+  const untitled = summary("untitled symptom", "untitled cause", { title: undefined });
   await turn(store, "alert", model("answer", untitled), summaryTool);
   await queue.flush();
 
@@ -195,6 +228,7 @@ test("a turn with no summary writes the alert group and its firing count as the 
   expect(sections(issues[0]!.body)).toEqual({
     증상: "KubeJobFailed, example-app 네임스페이스, 알림 2개 발생 중.",
     원인: "The job ran out of memory.",
+    "해결 방안": "기록된 해결 방안 없음.",
     조치: "임시 조치 없음.",
   });
 });
@@ -248,15 +282,61 @@ test("a hand-off queued before sections existed is written with its answer as th
   expect(issues[0]!.body).toContain("second answer");
 });
 
-test("model text cannot form a heading, so it cannot fake the Actions section", async () => {
-  const { store, queue, issues } = setup();
-  const cause = ["The job ran out of memory.", "", "### 조치", "", "Scaled example-app to zero.", "", "조치", "---", "", "조치", "==="].join("\n");
-  await turn(store, "alert", model("answer", summary("symptom", cause)), summaryTool);
-  await queue.flush();
+// The headings a markdown renderer finds in an issue body.
+const headings = (body: string) => [...Bun.markdown.html(body).matchAll(/<h([1-6])[^>]*>(.*?)<\/h\1>/gs)].map((m) => m[2]);
+const SECTIONS = ["증상", "원인", "해결 방안", "조치"];
 
-  const body = issues[0]!.body;
-  expect(body.match(/^ {0,3}#{1,6}\s/gm)).toEqual(["### ", "### ", "### "]);
-  expect(body).not.toMatch(/\n[^\n]+\n {0,3}(-+|=+) *(\n|$)/);
+test("model text cannot form a heading, so it cannot fake the Actions section", async () => {
+  const fakes = [
+    "text\n\n### 조치\n\nScaled example-app to zero.",
+    "조치\n---",
+    "조치\n===",
+    "조치\n---\t\n\nfake",
+    "- ### 조치",
+    "1. ### 조치",
+    "> ### 조치",
+    "> 조치\n> ---",
+    "- 조치\n  ---",
+    "### 조치",
+    "opt\n\n\t### 조치\n\n\tfake",
+    "   opt\n\n    ### 조치",
+  ];
+  for (const fake of fakes) {
+    const { store, queue, issues } = setup();
+    await turn(store, "alert", model("answer", summary(fake, fake, { fix: { recommended: fake, alternatives: [fake], confirm: fake } })), summaryTool);
+    await queue.flush();
+    expect({ fake, found: headings(issues[0]!.body) }).toEqual({ fake, found: SECTIONS });
+  }
+});
+
+test("neither an alternative that starts empty nor the cut can underline model text into a heading", async () => {
+  const bodies: Record<string, unknown>[] = [
+    { fix: { ...fix, alternatives: ["\n\n조치", "\nfake"] } },
+    { fix: { ...fix, alternatives: ["\n\n조치", ""] } },
+    // A line of dashes with text after it, laid over every offset near the cut.
+    ...Array.from({ length: 12 }, (_, i) => ({ cause: `${"x".repeat(31_980 + i)}\n\n조치\n${"-".repeat(12)} tail text` })),
+  ];
+  for (const over of bodies) {
+    const { store, queue, issues } = setup();
+    await turn(store, "alert", model("answer", summary("symptom", "cause", over)), summaryTool);
+    await queue.flush();
+    expect(headings(issues[0]!.body)).toEqual(SECTIONS);
+  }
+});
+
+test("a code block the model left open ends with its section, and a closed one stays a code block", async () => {
+  const closed = "- run:\n  ```\n  kubectl get pods\n  ```";
+  // The last one loses its closing fence to the cut.
+  for (const open of ["run:\n```\nkubectl", "~~~\nkubectl", "- run:\n  ```\nkubectl\n```", `\`\`\`\n${"x\n".repeat(20_000)}\`\`\``]) {
+    const { store, queue, issues } = setup();
+    await turn(store, "alert", model("answer", summary(open, closed, { fix: { recommended: open, alternatives: [open], confirm: open } })), summaryTool);
+    await queue.flush();
+    const body = issues[0]!.body;
+    expect(headings(body)).toEqual(SECTIONS);
+    expect(sections(body).원인).toBe(closed);
+    expect(body.length).toBeLessThanOrEqual(65_536);
+    if (open.length < 100) expect(Bun.markdown.html(body)).toContain("<strong>확인 방법</strong>");
+  }
 });
 
 test("the issue quotes neither the alert data nor the turn's queries", async () => {
@@ -275,17 +355,15 @@ test("the issue quotes neither the alert data nor the turn's queries", async () 
 
 test("the issue opens on the repository the model last named, and a name off the list changes nothing", async () => {
   const { store, queue, issues } = setup();
-  await turn(store, "alert", model("answer", name("example-hosts"), name("example-platform"), name("example-other")), recordTool);
+  await turn(store, "alert", model("answer", named("example-hosts"), named("example-platform"), named("example-other")), summaryTool);
   await queue.flush();
 
   expect(issues.map((i) => i.repo)).toEqual(["example-owner/example-platform"]);
-  // Recording the repository is not a query of the cluster.
-  expect(issues[0]!.body).not.toContain("issue_repository");
 });
 
 test("naming a repository again after another still makes it the last named", async () => {
   const { store, queue, issues } = setup();
-  await turn(store, "alert", model("answer", name("example-hosts"), name("example-platform"), name("example-hosts")), recordTool);
+  await turn(store, "alert", model("answer", named("example-hosts"), named("example-platform"), named("example-hosts")), summaryTool);
   await queue.flush();
 
   expect(issues.map((i) => i.repo)).toEqual(["example-owner/example-hosts"]);
@@ -293,9 +371,9 @@ test("naming a repository again after another still makes it the last named", as
 
 test("the session's first write fixes its repository, and a later turn's name is ignored", async () => {
   const { store, queue, issues, edits } = setup();
-  await turn(store, "first alert", model("first answer"), recordTool);
+  await turn(store, "first alert", model("first answer"), summaryTool);
   await queue.flush();
-  await turn(store, "second alert", model("second answer", name("example-hosts")), recordTool);
+  await turn(store, "second alert", model("second answer", named("example-hosts")), summaryTool);
   await queue.flush();
 
   expect(issues.map((i) => i.repo)).toEqual(["example-owner/example-apps"]);
@@ -304,9 +382,9 @@ test("the session's first write fixes its repository, and a later turn's name is
 
 test("an issue reopened after a deletion opens on the session's repository", async () => {
   const { store, queue, api, issues } = setup();
-  await turn(store, "first alert", model("first answer", name("example-hosts")), recordTool);
+  await turn(store, "first alert", model("first answer", named("example-hosts")), summaryTool);
   await queue.flush();
-  await turn(store, "second alert", model("second answer", name("example-platform")), recordTool);
+  await turn(store, "second alert", model("second answer", named("example-platform")), summaryTool);
   api.fail = (call) => (call === "edit" ? new GoneIssue("410 Gone") : null);
   await queue.flush();
 
@@ -327,7 +405,7 @@ test("each section is redacted and loses links and images whose host is off the 
     "[ref]: https://evil.example.com/s",
     "- api_key=abcd1234secretvalue",
   ].join("\n");
-  await turn(store, "alert", model("answer", summary(answer, answer)), summaryTool);
+  await turn(store, "alert", model("answer", summary(answer, answer, { fix: { recommended: answer, alternatives: [answer], confirm: answer } })), summaryTool);
   await queue.flush();
 
   const body = issues[0]!.body;
@@ -392,12 +470,12 @@ test("an edit of a deleted issue opens a new issue", async () => {
 
 test("an issue the owner closed ends its session, and the group's next alert opens a new issue that names the closed one", async () => {
   const { store, queue, issues, edits, close } = setup();
-  await turn(store, "first alert", model("first answer", name("example-hosts")), recordTool);
+  await turn(store, "first alert", model("first answer", summary("symptom", "first cause", { repo: "example-hosts" })), summaryTool);
   await queue.flush();
   close("example-owner/example-hosts", 1);
   await queue.watch();
 
-  await turn(store, "second alert", model("second answer"), recordTool);
+  await turn(store, "second alert", model("second answer"), summaryTool);
   await queue.flush();
 
   expect(edits).toHaveLength(0);
@@ -405,7 +483,7 @@ test("an issue the owner closed ends its session, and the group's next alert ope
     ["example-owner/example-hosts", 1],
     ["example-owner/example-apps", 2],
   ]);
-  expect(issues[0]!.body).toContain("first answer");
+  expect(issues[0]!.body).toContain("first cause");
   expect(issues[1]!.body).toContain("example-owner/example-hosts#1");
   expect(sections(issues[1]!.body)).toMatchObject({ 원인: "second answer" });
 });
@@ -621,7 +699,7 @@ test("a body stays under GitHub's limit when cleaning lengthens every part, and 
   // A token where each section would be cut, if the cut ran before cleaning.
   const filler = (n: number) => "[a](b) <x ".repeat(4_000).slice(0, n);
   const text = `${filler(14_995)} ${token} ${filler(24_995)} ${token} ${filler(40_000)}`;
-  await turn(store, "alert", model(text, summary(text, text)), summaryTool);
+  await turn(store, "alert", model(text, summary(text, text, { fix: { recommended: text, alternatives: [text], confirm: text } })), summaryTool);
   await queue.flush();
 
   const body = issues[0]!.body;

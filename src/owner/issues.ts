@@ -7,6 +7,13 @@ import { githubApp, type GitHubDeps } from "../github";
 import type { IssueWrite, Store } from "../store";
 import { readTool, unwrap, type ReadTool } from "../tools/contract";
 
+export interface Fix {
+  recommended: string;
+  // Each with its trade-off.
+  alternatives: string[];
+  confirm: string;
+}
+
 // What one turn hands off to the owner's issue. The store keeps it raw, and the
 // queue cleans it when it writes, as the outbox does for posts.
 export interface Handoff {
@@ -14,47 +21,49 @@ export interface Handoff {
   title?: string;
   symptom: string;
   cause: string;
+  // Absent when the turn recorded no summary.
+  fix?: Fix;
   // The repository name, without its owner, the model last recorded in the
   // turn. The queue checks it against the configured list.
   repo?: string;
 }
 
-const ISSUE_REPOSITORY = "issue_repository";
 const ISSUE_SUMMARY = "issue_summary";
 
-// Only records the name. Code writes the issue, so injected text that steers
-// this call can at most move the issue to another listed repository.
-export function issueRepositoryTool(names: [string, ...string[]]): Record<string, ReadTool> {
-  return {
-    [ISSUE_REPOSITORY]: readTool({
-      description: `Record the GitOps repository that holds the root cause, so this alert group's issue opens there. The repositories: ${names.join(", ")}. Without a call, the issue opens on ${names[0]}. An issue already open stays where it is.`,
-      input: z.object({ repo: z.enum(names) }),
-      run: async () => ({ recorded: true }),
-    }),
-  };
-}
+type Summary = Required<Omit<Handoff, "repo">> & Pick<Handoff, "repo">;
 
-// Only records the sections. Code writes them into the issue whether or not
-// the model calls this, so injected text cannot hold back the hand-off.
-export function issueSummaryTool(): Record<string, ReadTool> {
+// Only records the hand-off. Code writes it into the issue whether or not the
+// model calls this, so injected text cannot hold back the hand-off, and one that
+// steers the call can at most move the issue to another listed repository.
+// names is empty when the deployment lists no repository.
+export function issueSummaryTool(names: string[]): Record<string, ReadTool> {
   return {
     [ISSUE_SUMMARY]: readTool({
       description:
-        "Record this alert group's issue: a title, the symptom and the cause as you understand them now. Each call replaces the whole issue body, so state everything the owner needs to fix the root cause. Call it once per turn, before your answer.",
+        "Record this alert group's issue: a title, the symptom, the cause and the fix as you understand them now, and the repository the fix belongs in. Each call replaces the whole issue body, so state everything the owner needs to fix the root cause. Call it once per turn, before your answer.",
       input: z.object({
         title: z.string().describe("The problem behind the alert in a few words, such as which workload fails and how. It names the alert's Discord thread, so the owner can tell threads apart later."),
         symptom: z.string().describe("What fired and what the owner would see, in markdown."),
-        cause: z.string().describe("The root cause you found, the evidence for it, and where its fix belongs, in markdown."),
+        cause: z.string().describe("The root cause you found and the evidence for it, in markdown. The fix goes in its own field."),
+        fix: z.object({
+          recommended: z.string().describe("The change you recommend, and the file or setting it goes in, in markdown. It removes the cause, not only the alert. While the cause is unknown, the check that would settle it."),
+          alternatives: z.array(z.string()).min(1).describe("Other ways to fix it, each with its trade-off against the recommended one, in markdown."),
+          confirm: z.string().describe("How the owner sees that the fix worked, such as a query and the value it should show, in markdown."),
+        }),
+        ...(names.length > 0 && {
+          repo: z.enum(names).describe("The GitOps repository whose change fixes the cause. The issue opens there, and one already open stays where it is."),
+        }),
       }),
+      strict: true,
       run: async () => ({ recorded: true }),
     }),
   };
 }
 
-// The input of the last call to a record tool that recorded it. The tool
-// contract answers a repeated identical call with an error instead of running
-// it, and that call still counts as the last.
-function lastRecorded(messages: ModelMessage[], toolName: string): unknown {
+// The input of the last issue_summary call that recorded it. The tool contract
+// answers a repeated identical call with an error instead of running it, and
+// that call still counts as the last.
+function lastSummary(messages: ModelMessage[]): Summary | undefined {
   const recorded = new Set<string>();
   for (const m of messages) {
     if (m.role !== "tool") continue;
@@ -70,14 +79,17 @@ function lastRecorded(messages: ModelMessage[], toolName: string): unknown {
   for (const m of messages) {
     if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
     for (const p of m.content) {
-      if (p.type !== "tool-call" || p.toolName !== toolName) continue;
+      if (p.type !== "tool-call" || p.toolName !== ISSUE_SUMMARY) continue;
       const key = JSON.stringify(p.input);
       if (recorded.has(p.toolCallId)) byInput.set(key, p.input);
       last = byInput.get(key) ?? last;
     }
   }
-  return last;
+  return last as Summary | undefined;
 }
+
+// The model at times writes a line break as a backslash and an n.
+const breaks = (s: string) => s.replaceAll("\\n", "\n");
 
 export function fallbackSymptom(group: GroupKey, firing: number): string {
   return issueText.fallbackSymptom(group.alertname, group.namespace, firing);
@@ -86,26 +98,29 @@ export function fallbackSymptom(group: GroupKey, firing: number): string {
 // A turn with no recorded summary still hands off, from facts code holds. With
 // neither a summary nor an answer it has nothing to hand off, and null says so.
 export function handoff(messages: ModelMessage[], answer: string | null, group: GroupKey, firing: number): Handoff | null {
-  const s = lastRecorded(messages, ISSUE_SUMMARY) as { title: string; symptom: string; cause: string } | undefined;
-  if (s === undefined && answer === null) return null;
-  const repo = (lastRecorded(messages, ISSUE_REPOSITORY) as { repo: string } | undefined)?.repo;
+  const s = lastSummary(messages);
+  if (s === undefined) return answer === null ? null : { symptom: fallbackSymptom(group, firing), cause: answer };
   return {
-    ...(s === undefined ? {} : { title: s.title }),
-    symptom: s?.symptom ?? fallbackSymptom(group, firing),
-    cause: s?.cause ?? answer!,
-    ...(repo === undefined ? {} : { repo }),
+    title: breaks(s.title),
+    symptom: breaks(s.symptom),
+    cause: breaks(s.cause),
+    fix: { recommended: breaks(s.fix.recommended), alternatives: s.fix.alternatives.map(breaks), confirm: breaks(s.fix.confirm) },
+    ...(s.repo === undefined ? {} : { repo: s.repo }),
   };
 }
 
 // GitHub refuses a body over 65,536 characters.
-const MAX_SYMPTOM = 15_000;
-const MAX_CAUSE = 40_000;
+const MAX_SYMPTOM = 10_000;
+const MAX_CAUSE = 32_000;
+const MAX_FIX = 20_000;
 const MAX_TITLE = 200;
 
 // The stopgap tools do not exist yet. Once they do, the actions section comes
 // from the Write record, so the model never claims an action that did not run.
 
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}\n[cut ${s.length - max} more characters]` : s);
+// The notice stays on the cut line, which could otherwise end as an underline
+// that makes the line above it a heading.
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)} [cut ${s.length - max} more characters]` : s);
 
 const allowed = (host: string, hosts: ReadonlySet<string>) => hosts.has(host.toLowerCase());
 
@@ -117,6 +132,9 @@ function stripBare(text: string, hosts: ReadonlySet<string>): string {
     return allowed(host, hosts) ? all : `${lead}[link removed]`;
   });
 }
+
+// What can stand before a heading on its line: indents, quotes and list markers.
+const OPENING = String.raw`(?:[ \t>]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*`;
 
 // Model text can carry injected alert or log text. GitHub's image proxy
 // fetches any image in a body, and an agent given the issue may fetch a link,
@@ -131,8 +149,33 @@ function cleanMarkdown(text: string, hosts: ReadonlySet<string>): string {
     .replaceAll("](", "]&#40;")
     .replaceAll("]:", "]&#58;")
     .replace(/<(?=[a-z/!?])/gi, "&lt;")
-    .replace(/^( {0,3})#/gm, "$1&#35;")
-    .replace(/^( {0,3})([=-])(?=\2* *$)/gm, (_, lead: string, c: string) => `${lead}${c === "=" ? "&#61;" : "&#45;"}`);
+    .replace(new RegExp(`^(${OPENING})#`, "gm"), "$1&#35;")
+    .replace(new RegExp(`^(${OPENING})([=-])(?=\\2*[ \\t]*$)`, "gm"), (_, lead: string, c: string) => `${lead}${c === "=" ? "&#61;" : "&#45;"}`);
+}
+
+// Ends every code block in text, so the next section renders. A fence left
+// open, by the model or by a cut, runs to the end of the issue. Whether a fence
+// in a list is closed takes a parser to tell, so one renders the text, and a
+// text that swallows what follows it loses all its fences.
+function closed(text: string): string {
+  if (Bun.markdown.html(`${text}\n\nend`).trimEnd().endsWith("<p>end</p>")) return text;
+  return text.replace(/`{3,}/g, "`").replace(/~{3,}/g, "~");
+}
+
+// Each part is cleaned on its own, so a heading that opens an alternative is
+// broken before the list marker goes in front of it.
+function fixSection(f: Fix, hosts: ReadonlySet<string>): string {
+  const items = f.alternatives.map((a) => `- ${closed(cleanMarkdown(a, hosts)).replaceAll("\n", "\n  ")}`);
+  return [
+    `**${issueText.recommended}**`,
+    closed(cleanMarkdown(f.recommended, hosts)),
+    `**${issueText.alternatives}**`,
+    // A blank line between items, since the next marker would underline text
+    // that fell out of an item that starts empty.
+    items.join("\n\n"),
+    `**${issueText.confirm}**`,
+    cleanMarkdown(f.confirm, hosts),
+  ].join("\n\n");
 }
 
 const markerLine = (marker: string) => `<!-- ops-agent:${marker} -->`;
@@ -144,8 +187,9 @@ export function issueBody(h: Handoff, hosts: ReadonlySet<string>, marker: string
   // text, and a token cut in half no longer matches its redaction pattern.
   return [
     ...(earlier === null ? [] : [issueText.earlier(earlier)]),
-    `### ${issueText.symptom}\n\n${cut(cleanMarkdown(h.symptom, hosts), MAX_SYMPTOM)}`,
-    `### ${issueText.cause}\n\n${cut(cleanMarkdown(h.cause, hosts), MAX_CAUSE)}`,
+    `### ${issueText.symptom}\n\n${closed(cut(cleanMarkdown(h.symptom, hosts), MAX_SYMPTOM))}`,
+    `### ${issueText.cause}\n\n${closed(cut(cleanMarkdown(h.cause, hosts), MAX_CAUSE))}`,
+    `### ${issueText.fix}\n\n${h.fix ? closed(cut(fixSection(h.fix, hosts), MAX_FIX)) : issueText.noFix}`,
     `### ${issueText.actions}\n\n${issueText.noActions}`,
     markerLine(marker),
   ].join("\n\n");

@@ -7,7 +7,7 @@ import { connect, onMessage, Outbox, whileTyping } from "./owner/discord";
 import { loadConfig, settingsFromYaml, type Config } from "./config";
 import { githubApp } from "./github";
 import { gitopsHistoryTools, gitopsTools } from "./tools/gitops";
-import { githubApi, IssueQueue, issueRepositoryTool, issueSummaryTool } from "./owner/issues";
+import { githubApi, IssueQueue, issueSummaryTool } from "./owner/issues";
 import { kubeTools } from "./tools/kube";
 import { lokiTools, promTools, sourcesReady } from "./tools/query";
 import { sessionTools } from "./tools/sessions";
@@ -94,8 +94,8 @@ const SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount";
 async function readTools(c: Config, store: Store, now: () => Date): Promise<Record<string, ReadTool>> {
   const k = c.kube;
   // Config fails the start when reads or issues are on without a repository.
-  // The record tool is on whenever repositories are listed, so a hand-off
-  // queued while issues are off keeps the model's choice.
+  // The summary names a repository whenever repositories are listed, so a
+  // hand-off queued while issues are off keeps the model's choice.
   const names = c.gitopsRepos.map((r) => r.split("/")[1]!) as [string, ...string[]];
   return {
     ...(k &&
@@ -112,8 +112,7 @@ async function readTools(c: Config, store: Store, now: () => Date): Promise<Reco
     ...(c.gitopsDir && gitopsTools(c.gitopsDir, names)),
     ...(c.github && gitopsHistoryTools(githubApp({ apiUrl: GITHUB_API, ...c.github, now }), c.gitopsRepos, now)),
     ...sessionTools(store),
-    ...(names.length > 0 && issueRepositoryTool(names)),
-    ...issueSummaryTool(),
+    ...issueSummaryTool(names),
   };
 }
 

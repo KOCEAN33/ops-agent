@@ -4,13 +4,12 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 5, 6 and 7 together, since all three change `issue_summary`. Then 3, 4 and 10, then 8, which measures them all. 9 waits for a deployment, and 12 depends on nothing.
+Order: 3, 4 and 10, then 8, which measures every change since its baseline. 9 waits for a deployment, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
 Stops, each a question for the owner:
 
-- Step 5 changes the three-section issue body in `docs/design/chosen.md`, Hand-off.
 - Every eval run and the rest of the standards audit cost money or tokens.
 
 ## Tracing the cause
@@ -22,20 +21,6 @@ Stops, each a question for the owner:
 ### 4. State how to investigate
 
 `BASE_INSTRUCTIONS` in `src/agent/turn.ts` gives the role and the outputs and no method. Ask for rival causes, the read that would tell them apart, what changed just before the start, and a confidence with what was not checked. Check the private instructions repository first, so no rule lives in both.
-
-## Alternatives and issue quality
-
-### 5. Give the fix its own section
-
-Fix options sit inside the cause text, in a different form each time. Add a field to `issue_summary` and a section to the issue body: the recommended fix, at least one alternative with its trade-off, and how to confirm the fix worked. Its heading goes in `src/owner/notices.ts`.
-
-### 6. Open the issue where the fix lands
-
-A session that never calls `issue_repository` files on the default repository, and the first write fixes the choice for good. Four open issues sit there while their own text places the fix on another listed repository. Make the repository a required field of `issue_summary` and drop the separate tool.
-
-### 7. Stop malformed summaries
-
-11 of 76 `issue_summary` calls were refused because the model wrote the cause inside the symptom as markup, and 16 of 75 hand-offs show a literal `\n` in the issue. Set `strict` on the tool, and turn a literal `\n` into a line break where the hand-off is built. Under `strict`, Claude Sonnet 5.6 can end a call with `schema_enforcement_failed`, which the AI SDK reports as finish reason `error` with the tool call dropped.
 
 ## Upkeep and cost
 

@@ -16,6 +16,11 @@ export const notices = {
 export const issueText = {
   symptom: "증상",
   cause: "원인",
+  fix: "해결 방안",
+  recommended: "권장",
+  alternatives: "대안",
+  confirm: "확인 방법",
+  noFix: "기록된 해결 방안 없음.",
   actions: "조치",
   noActions: "임시 조치 없음.",
   earlier: (ref: string) => `이 알림 그룹의 이전 이슈: ${ref}`,

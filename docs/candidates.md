@@ -2,7 +2,7 @@
 
 Deferred work: each item names what triggers it.
 
-- **Old hand-off shape**: `IssueQueue` converts a hand-off queued as `{input, answer, queries}` before the three-section issue. Once the cluster runs the new image and no such row is pending, delete the conversion.
+- **Old hand-off shape**: `IssueQueue` converts a hand-off queued as `{input, answer, queries}` before the issue held sections. Once the cluster runs the new image and no such row is pending, delete the conversion.
 - **Compaction within a turn**: compaction covers the session's stored history, not the steps of the running turn. If a turn's own tool output passes the turn cap, mask its older results between steps too.
 - **Compaction thresholds**: context compaction has run only against a mock model (unverified), so `COMPACTION` in `src/server.ts` and the summary prompt in `src/agent/compact.ts` are unmeasured. When real sessions grow long enough to compact, measure both. From the former `docs/NEXT.md` pointers.
 - **Issue link in Discord**: the thread does not name its issue. If the owner looks the issue up by hand, post its URL in the thread once it opens.

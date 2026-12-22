@@ -8,6 +8,7 @@ import { APICallError, type LanguageModelUsage } from "ai";
 import { cost, MAX_OUTPUT_TOKENS } from "../src/agent/spend";
 import { readInstructions, runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
+import { issueSummaryTool } from "../src/owner/issues";
 import { Store } from "../src/store";
 import type { GroupKey } from "../src/alert";
 
@@ -307,7 +308,35 @@ test("the system prompt ends with where the session's issue is", async () => {
   d.store.fixIssueRepo(first.sessionId, "example-owner/example-platform");
   d.store.setIssue(first.sessionId, 13);
   await runTurn(d, notify(d.store, key, "third alert"));
-  expect(system(2)).toEndWith("This alert group's issue is example-platform#13. It stays on that repository, whatever issue_repository records.");
+  expect(system(2)).toEndWith("This alert group's issue is example-platform#13. It stays on that repository, whatever repo issue_summary records.");
+});
+
+test("an answer that never matched a strict tool's schema is asked for once more, and both calls are charged", async () => {
+  // https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+  const sent: string[] = [];
+  const provider = createAnthropic({
+    apiKey: "test",
+    fetch: Object.assign(
+      async (_: unknown, init?: RequestInit) =>
+        Response.json({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-6",
+          ...(sent.push(String(init!.body)) === 1 ? { content: [], stop_reason: "schema_enforcement_failed" } : { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }),
+          usage: { input_tokens: 1_000_000, output_tokens: 0 },
+        }),
+      { preconnect: () => {} },
+    ),
+  });
+  const d = deps(model(() => ""), { model: provider("claude-sonnet-5-6"), turnCapUsd: 20, tools: issueSummaryTool(["example-apps"]) });
+  expect(await runTurn(d, notify(d.store, { alertname: "A", namespace: null }, "alert"))).toEqual({ text: "ok" });
+
+  // The same request, its tools included, not one that asks for a bare answer.
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]!);
+  // Two calls of 1,000,000 input tokens at 3 USD.
+  expect(d.store.monthSpend("2026-10")).toBeCloseTo(6, 9);
 });
 
 test("a request to Claude Sonnet 5.6 sets its effort, asks for caching and drops thinking whose history changed", async () => {
@@ -330,7 +359,7 @@ test("a request to Claude Sonnet 5.6 sets its effort, asks for caching and drops
       { preconnect: () => {} },
     ),
   });
-  const d = deps(model(() => ""), { model: provider("claude-sonnet-5-6") });
+  const d = deps(model(() => ""), { model: provider("claude-sonnet-5-6"), tools: issueSummaryTool(["example-apps"]) });
   expect(await runTurn(d, notify(d.store, { alertname: "A", namespace: null }, "alert"))).toEqual({ text: "ok" });
 
   // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
@@ -339,4 +368,5 @@ test("a request to Claude Sonnet 5.6 sets its effort, asks for caching and drops
   expect(sent[0]!.body.output_config).toEqual({ effort: "high" });
   // https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching
   expect(sent[0]!.body.cache_control).toEqual({ type: "ephemeral" });
+  expect(sent[0]!.body.tools).toEqual([expect.objectContaining({ name: "issue_summary", strict: true })]);
 });

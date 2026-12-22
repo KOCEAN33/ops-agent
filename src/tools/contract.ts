@@ -23,6 +23,9 @@ export interface ReadTool<S extends z.ZodType = z.ZodType> {
   // Returns data for the model. A thrown error becomes a result too.
   run: (input: z.infer<S>, signal: AbortSignal) => Promise<unknown>;
   timeoutMs?: number;
+  // Has the API hold the model's input to the schema. The API compiles each
+  // strict schema and accepts a subset of JSON Schema.
+  strict?: boolean;
 }
 
 // Infers a ReadTool's input type from its schema. The cast is sound because
@@ -88,6 +91,7 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
     const timeoutMs = t.timeoutMs ?? TIMEOUT_MS;
     tools[name] = tool({
       description: t.description,
+      strict: t.strict,
       // Without a validate function the SDK passes the input through, so a
       // bad argument reaches the check below.
       inputSchema: jsonSchema(z.toJSONSchema(t.input) as Parameters<typeof jsonSchema>[0]),
