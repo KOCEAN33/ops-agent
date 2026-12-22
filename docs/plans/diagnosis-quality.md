@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 3, 4 and 10, then 8, which measures every change since its baseline. 9 waits for a deployment, and 12 depends on nothing.
+Order: 3, 4 and 10, then 8, which measures every change since its baseline. 9 waits for a real alert, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -20,7 +20,7 @@ Stops, each a question for the owner:
 
 ### 4. State how to investigate
 
-`BASE_INSTRUCTIONS` in `src/agent/turn.ts` gives the role and the outputs and no method. Ask for rival causes, the read that would tell them apart, what changed just before the start, and a confidence with what was not checked. Check the private instructions repository first, so no rule lives in both.
+`BASE_INSTRUCTIONS` in `src/agent/turn.ts` gives the role and the outputs and no method. Ask for rival causes, the read that would tell them apart, what changed just before the start, and a confidence with what was not checked. Check the private instructions repository first, so no rule lives in both, and ask the owner to extend its rule on the issue's language to the fix, which it does not name.
 
 ## Upkeep and cost
 
@@ -30,9 +30,9 @@ The baseline, before any change to a prompt, tool or model, is 22 of 24 passed a
 
 After the steps above, run the same cases, trials and instructions commit (`docs/guides/evals.md`) without `--record` and compare the pass counts. It costs about 12 USD. Runs use the API key in the `.env` for local runs, never the production key.
 
-### 9. Confirm the prompt cache
+### 9. Confirm on a real alert
 
-Each call sets `cacheControl` (`MODEL_OPTIONS` in `src/agent/turn.ts`), which no real turn has run with. Once it is deployed, confirm that `ops_agent_turn_cache_read_tokens` of a real multi-step turn is above zero, then run the `coding-review` pass over the caching commit. Expect hits within a turn, not between turns, since the system prompt ends with the issue's state. Before it, 89% of spend over 9 turns was input, resent at full price on each step.
+The hand-off changes and prompt caching are deployed, and no real turn has run with them. On the first real alert, check that the API takes the strict `issue_summary`, that the issue shows the fix section on the repository its cause names, and that `ops_agent_turn_cache_read_tokens` of a multi-step turn is above zero. Expect cache hits within a turn, not between turns, since the system prompt ends with the issue's state. Before caching, 89% of spend over 9 turns was input, resent at full price on each step.
 
 ### 10. Handle a refusal
 
