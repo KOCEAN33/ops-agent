@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 8 first, since it measures the rest. Then 1, 2, 5, 6 and 7, then 9, then 3, 4 and 10. 12 depends on nothing.
+Order: 8 first, since it measures the rest. Then 2, 5, 6 and 7, then 9, then 3, 4 and 10. 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -14,10 +14,6 @@ Stops, each a question for the owner:
 - Every eval run and the rest of the standards audit cost money or tokens.
 
 ## Tracing the cause
-
-### 1. Read other sessions
-
-A session sees neither the other open sessions nor its group's earlier diagnoses, so one host reboot became three unrelated issues. Add a read tool over the store: the open sessions, and past hand-offs by alert name or namespace, each with its title, cause and issue. Hand-offs are model text written from stranger text, so they come back wrapped and redacted like any tool output.
 
 ### 2. Read a file by line range
 

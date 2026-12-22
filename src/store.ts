@@ -41,6 +41,22 @@ export interface StoredMessage {
   message: ModelMessage;
 }
 
+// A session with its latest hand-off that holds a title, or else its latest,
+// since a turn that records no summary hands off its chat answer as the cause.
+// The hand-off's fields are null until the session has one.
+export interface PastSession {
+  alertname: string;
+  namespace: string | null;
+  open: boolean;
+  // Epoch milliseconds. Null for a row older than its column.
+  openedAt: number | null;
+  handedOffAt: number | null;
+  title: string | null;
+  cause: string | null;
+  repo: string | null;
+  number: number | null;
+}
+
 export interface Summary {
   throughId: number;
   text: string;
@@ -49,7 +65,10 @@ export interface Summary {
 export class Store {
   private db: Database;
 
-  constructor(path: string) {
+  constructor(
+    path: string,
+    private now: () => Date = () => new Date(),
+  ) {
     // A file missing here is one no restore filled. It waits for the spend
     // seed from the first transaction on, so a start cut before the seed runs
     // still seeds on the next one.
@@ -138,6 +157,11 @@ export class Store {
         through_id INTEGER NOT NULL,
         text TEXT NOT NULL
       )`);
+      for (const [table, column] of [["sessions", "opened_at"], ["issue_writes", "queued_at"]] as const) {
+        if (!this.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column)) {
+          this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`);
+        }
+      }
       this.db.run("CREATE TABLE IF NOT EXISTS seed_pending (id INTEGER PRIMARY KEY CHECK (id = 1))");
       if (fresh) this.db.run("INSERT OR IGNORE INTO seed_pending (id) VALUES (1)");
     })();
@@ -163,8 +187,8 @@ export class Store {
           .get(groupKey);
         if (last?.firing === firing) return { sessionId: last.id, turnId: null };
         const { lastInsertRowid } = this.db
-          .query("INSERT INTO sessions (group_key, firing) VALUES (?, ?)")
-          .run(groupKey, firing);
+          .query("INSERT INTO sessions (group_key, firing, opened_at) VALUES (?, ?, ?)")
+          .run(groupKey, firing, this.now().getTime());
         sessionId = Number(lastInsertRowid);
         if (fingerprints.length === 0) return { sessionId, turnId: null };
       } else {
@@ -237,8 +261,8 @@ export class Store {
           .query("INSERT OR IGNORE INTO issues (session_id, marker) SELECT session_id, ? FROM turns WHERE id = ?")
           .run(crypto.randomUUID(), turnId);
         this.db
-          .query("INSERT INTO issue_writes (session_id, handoff) SELECT session_id, ? FROM turns WHERE id = ?")
-          .run(JSON.stringify(handoff), turnId);
+          .query("INSERT INTO issue_writes (session_id, handoff, queued_at) SELECT session_id, ?, ? FROM turns WHERE id = ?")
+          .run(JSON.stringify(handoff), this.now().getTime(), turnId);
       }
       this.db.query("UPDATE turns SET ended = ? WHERE id = ?").run(end, turnId);
     })();
@@ -385,6 +409,31 @@ export class Store {
         )
         .get(sessionId)?.t ?? null
     );
+  }
+
+  // The sessions of an alert name, a namespace or both, closed ones included, or
+  // every open session without either. The last one to open or hand off comes
+  // first.
+  sessions(alertname: string | null, namespace: string | null): PastSession[] {
+    return this.db
+      .query<Omit<PastSession, "open"> & { closed: number }, { alertname: string | null; namespace: string | null }>(
+        // A hand-off from before the issue held sections carries its answer alone.
+        `SELECT json_extract(s.group_key, '$[0]') AS alertname, json_extract(s.group_key, '$[1]') AS namespace,
+           s.closed, s.opened_at AS openedAt, w.queued_at AS handedOffAt,
+           json_extract(w.handoff, '$.title') AS title,
+           COALESCE(json_extract(w.handoff, '$.cause'), json_extract(w.handoff, '$.answer')) AS cause,
+           i.repo, i.number
+         FROM sessions s
+         LEFT JOIN issues i ON i.session_id = s.id
+         LEFT JOIN issue_writes w ON w.id = (
+           SELECT id FROM issue_writes WHERE session_id = s.id ORDER BY json_extract(handoff, '$.title') IS NULL, id DESC LIMIT 1)
+         WHERE CASE WHEN $alertname IS NULL AND $namespace IS NULL THEN s.closed = 0
+           ELSE ($alertname IS NULL OR json_extract(s.group_key, '$[0]') = $alertname)
+             AND ($namespace IS NULL OR json_extract(s.group_key, '$[1]') = $namespace) END
+         ORDER BY COALESCE(w.queued_at, s.opened_at) DESC, s.id DESC`,
+      )
+      .all({ alertname, namespace })
+      .map(({ closed, ...s }) => ({ ...s, open: closed === 0 }));
   }
 
   // How many alerts in the session's group fired at its last notification.

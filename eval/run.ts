@@ -15,6 +15,7 @@ import { Store } from "../src/store";
 import { gitopsHistoryTools, gitopsTools } from "../src/tools/gitops";
 import { kubeTools } from "../src/tools/kube";
 import { lokiTools, promTools } from "../src/tools/query";
+import { sessionTools } from "../src/tools/sessions";
 
 // Fixed, so scores from different runs compare. It differs from the agent's
 // model, which would share its blind spots.
@@ -79,7 +80,7 @@ async function runTrial(name: string, c: Case, trial: number, dir: string): Prom
   const repos = c.repos.map((r) => r.repo);
   const listed = repos.map((r) => r.split("/")[1]!) as [string, ...string[]];
   const misses: Miss[] = [];
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", now);
   const agent: AgentDeps = {
     model: anthropic(config.model),
     price: config.price,
@@ -101,6 +102,8 @@ async function runTrial(name: string, c: Case, trial: number, dir: string): Prom
       ),
       ...gitopsTools(dir, listed),
       ...gitopsHistoryTools(localHistory(c, EVAL_CLONES!), repos, now),
+      // The trial's store holds its own session alone.
+      ...sessionTools(store),
       ...issueRepositoryTool(listed),
       ...issueSummaryTool(),
     },
