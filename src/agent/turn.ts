@@ -1,18 +1,15 @@
 import type { AnthropicLanguageModelOptions } from "@ai-sdk/anthropic";
 import {
-  APICallError,
   generateText,
   isStepCount,
   RetryError,
   wrapLanguageModel,
-  type LanguageModel,
-  type LanguageModelUsage,
   type ModelMessage,
 } from "ai";
 import { existsSync } from "node:fs";
+import { MAX_OUTPUT_TOKENS, OverBudget, spendGuard, type SpendDeps } from "./spend";
 import { ANSWER_NOW, history, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
-import type { Price } from "../config";
-import type { Metrics, TurnEnd } from "../metrics";
+import type { TurnEnd } from "../metrics";
 import { handoff } from "../owner/issues";
 import type { Store, Turn } from "../store";
 import { turnTools, type ReadTool } from "../tools/contract";
@@ -29,9 +26,6 @@ Each turn has two outputs. Your answer goes to the owner in the alert's Discord 
 // The spend caps are the real guard. This bounds a loop of cheap steps.
 const MAX_STEPS = 25;
 
-// Bounds one call. Adaptive thinking counts against it too.
-export const MAX_OUTPUT_TOKENS = 16_000;
-
 // Sent with every call. The default effort differs by model, so it is set here.
 // Each turn rebuilds the system prompt and masks old tool output, and a request
 // that sends thinking back after such a change is refused unless it asks for
@@ -44,12 +38,7 @@ const MODEL_OPTIONS = {
   } satisfies AnthropicLanguageModelOptions,
 };
 
-export interface AgentDeps {
-  model: Exclude<LanguageModel, string>;
-  price: Price;
-  turnCapUsd: number;
-  monthlyCapUsd: number;
-  store: Store;
+export interface AgentDeps extends SpendDeps {
   instructions: (alertname: string) => Promise<string>;
   now: () => Date;
   // Fixed for the process's life, so a session sees the same tools each turn.
@@ -58,48 +47,11 @@ export interface AgentDeps {
   // would otherwise hold one of the queue's few turn slots until a restart.
   stepTimeoutMs: number;
   compaction: Compaction;
-  metrics: Metrics;
 }
-
-export function cost(u: LanguageModelUsage, p: Price): number {
-  const read = u.inputTokenDetails.cacheReadTokens ?? 0;
-  const write = u.inputTokenDetails.cacheWriteTokens ?? 0;
-  const noCache = u.inputTokenDetails.noCacheTokens ?? (u.inputTokens ?? 0) - read - write;
-  return (noCache * p.input + read * p.cacheRead + write * p.cacheWrite + (u.outputTokens ?? 0) * p.output) / 1e6;
-}
-
-// A provider reports usage in this shape.
-function providerUsage(u: {
-  inputTokens: { total?: number; noCache?: number; cacheRead?: number; cacheWrite?: number };
-  outputTokens: { total?: number; text?: number; reasoning?: number };
-}): LanguageModelUsage {
-  return {
-    inputTokens: u.inputTokens.total,
-    inputTokenDetails: {
-      noCacheTokens: u.inputTokens.noCache,
-      cacheReadTokens: u.inputTokens.cacheRead,
-      cacheWriteTokens: u.inputTokens.cacheWrite,
-    },
-    outputTokens: u.outputTokens.total,
-    outputTokenDetails: { textTokens: u.outputTokens.text, reasoningTokens: u.outputTokens.reasoning },
-    totalTokens: undefined,
-  };
-}
-
-// A byte-level tokenizer never makes more tokens than the prompt has UTF-8
-// bytes. The allowance covers what the provider adds outside the prompt, such
-// as the tool-use system prompt.
-const INPUT_ALLOWANCE_TOKENS = 4_000;
 
 // A turn cut off before its answer still tells the owner it ran.
 const STOPPED = notices.turnStopped;
 const NO_ANSWER = notices.noAnswer;
-
-class OverBudget extends Error {
-  constructor(readonly cap: "turn-cap" | "monthly-cap") {
-    super(cap);
-  }
-}
 
 // Where the session's issue is, for the model's report. The issue is written
 // after the turn, by code, so the model cannot learn it from a tool result.
@@ -145,52 +97,16 @@ async function attempt(
   const month = d.now().toISOString().slice(0, 7);
   if (d.store.monthSpend(month) >= d.monthlyCapUsd) return { skipped: "monthly-cap" };
 
-  // Every call reserves its worst case against both caps before it runs and
-  // settles to the reported cost after. Turns on other sessions run in
-  // parallel, and the reservation is what keeps them under the monthly cap.
-  let lastWorst = 0;
+  const { middleware, overBudget } = spendGuard(d, month, turn.id, tokens);
   const model = wrapLanguageModel({
     model: d.model,
-    middleware: {
-      specificationVersion: "v4",
-      transformParams: async ({ params }) => ({ ...params, providerOptions: MODEL_OPTIONS }),
-      wrapGenerate: async ({ doGenerate, params }) => {
-        const inputTokens = Buffer.byteLength(JSON.stringify([params.prompt, params.tools])) + INPUT_ALLOWANCE_TOKENS;
-        const outputTokens = params.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
-        const worst = (inputTokens * Math.max(d.price.input, d.price.cacheWrite) + outputTokens * d.price.output) / 1e6;
-        lastWorst = worst;
-        const reserved = d.store.reserve(month, turn.id, worst, d.turnCapUsd, d.monthlyCapUsd);
-        if (reserved !== "ok") throw new OverBudget(reserved);
-        d.metrics.spendReserved.inc({ model: d.model.modelId }, worst);
-        let actual = worst;
-        try {
-          const result = await doGenerate();
-          actual = cost(providerUsage(result.usage), d.price);
-          tokens.input += result.usage.inputTokens.total ?? 0;
-          tokens.output += result.usage.outputTokens.total ?? 0;
-          return result;
-        } catch (e) {
-          // The API answered with an error status, so it billed nothing. Any
-          // other failure keeps the reservation, since the call may have run:
-          // a 200 whose body fails to parse is an APICallError too.
-          if (APICallError.isInstance(e) && (e.statusCode ?? 0) >= 400) actual = 0;
-          throw e;
-        } finally {
-          d.store.settle(month, turn.id, actual - worst);
-          d.metrics.spendRefunded.inc({ model: d.model.modelId }, worst - actual);
-        }
-      },
-    },
+    middleware: [
+      { specificationVersion: "v4", transformParams: async ({ params }) => ({ ...params, providerOptions: MODEL_OPTIONS }) },
+      middleware,
+    ],
   });
 
   const user: ModelMessage = { role: "user", content: [{ type: "text", text: turn.text }] };
-  // The next prompt holds the last one plus the new step, so its worst case is
-  // at least the last one's. Stopping here keeps the turn's messages without
-  // a refused call. A call can still be refused when another session spends
-  // the month in between, or a large tool result grows the next prompt.
-  const overBudget = (calls: number) =>
-    d.store.turnSpend(turn.id) + calls * lastWorst > d.turnCapUsd ||
-    d.store.monthSpend(month) + calls * lastWorst > d.monthlyCapUsd;
   const { tools, repeated } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
