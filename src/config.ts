@@ -72,7 +72,7 @@ const PRICE_VARS = ["PRICE_INPUT", "PRICE_OUTPUT", "PRICE_CACHE_READ", "PRICE_CA
 
 // A model without a known price would leave the spend caps blind, so it stops
 // the start instead.
-function price(env: Env, model: string): Price {
+export function price(env: Env, model: string): Price {
   // Any PRICE_* set means all four: usd() throws on a missing one, so a partial
   // set never mixes with the table.
   if (PRICE_VARS.some((n) => env[n])) {

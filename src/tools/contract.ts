@@ -36,12 +36,16 @@ function redactStrings(v: unknown): unknown {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactStrings(x)]));
 }
 
-// Tool output can carry text set by strangers, such as log lines and labels.
 // Strings are redacted before JSON escapes their quotes, and the JSON after,
-// for a secret under an object key. Escaping `<` keeps the text from closing
+// for a secret under an object key. A number or boolean redacted under such a
+// key leaves a bare [redacted], which no longer parses.
+export const redactedJson = (data: unknown): string => redact(JSON.stringify(redactStrings(data)));
+
+// Tool output can carry text set by strangers, such as log lines and labels.
+// Escaping `<` keeps the text from closing
 // the <tool_output> element early.
 export function wrap(data: unknown): string {
-  let json = redact(JSON.stringify(redactStrings(data))).replaceAll("<", "\\u003c");
+  let json = redactedJson(data).replaceAll("<", "\\u003c");
   if (json.length > MAX_RESULT_CHARS) {
     const rest = json.length - MAX_RESULT_CHARS;
     json = `${json.slice(0, MAX_RESULT_CHARS)}\n[cut ${rest} more characters: narrow the call to see them]`;
