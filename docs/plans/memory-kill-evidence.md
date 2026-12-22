@@ -1,6 +1,6 @@
 # Evidence for memory kills
 
-Status: queued
+Status: doing
 
 Make the agent explain why a process grew when a container's memory limit kills it, and recommend a fix that holds when it cannot. The owner ordered a root fix for the eval case that fails most (owner 91c9a1d1 2026-12-23 04:16). The two parts below are the agent's reading of that order, not a shape the owner chose.
 
@@ -18,18 +18,18 @@ Stops, each a question for the owner:
 - Every eval run, every push to main, and a push of the private instructions, which the live agent loads at once.
 - Applying the exporter to the virtualization host.
 
-## 1. A runbook for the alert
+## 1. Run the case with the runbook
 
-Add `runbooks/<alertname>.md` for the case's alert to the private instructions repository. It loads on that alert group alone, so no other case's prompt changes, and the eval run needs this case alone.
+`runbooks/ContainerOOMKill.md` is committed in the private instructions repository and not pushed. It loads on that alert group alone, so no other case's prompt changes, and the run needs this case alone. It holds general rules: naming the case's program or its answer would teach the test.
 
-- When the evidence does not settle why the process grew, recommend first the change that cuts or bounds that process's own memory, and give a higher limit as an alternative.
-- State what grew with the process as the likely cause and mark it as a guess, with the read that speaks against it.
-- Write general rules. Naming the case's program or its answer would teach the test.
+Run 6 trials of the case from a checkout of that commit as `INSTRUCTIONS_DIR`, with `--cap-usd 10`. How to run is in the evals repository's README. A trial cost 0.24 to 0.82 USD in earlier runs, and one starts only with 6 USD left under the cap. Push the runbook when at least 5 pass.
 
-Run the case before the runbook is pushed, from a checkout of it as `INSTRUCTIONS_DIR`. How to run is in the evals repository's README. A trial starts only with 6 USD left under the cap.
+## 2. Apply the exporter
 
-## 2. Memory per process
+The host's repository holds a commit, not pushed, whose guest exporter writes `guest_cgroup_process_anon_bytes{id,process}` every 15 seconds: the anonymous memory of each container's 5 largest process names. Processes of one name are summed, so a daemon that forks can read above its real size, and the series serves as a trend. A VM gets none, since its cgroup holds only QEMU.
 
-Have the host's guest exporter write the memory of each guest's largest processes, labeled by process name and capped in number, so the series count stays bounded. The host's repository holds the exporter, in the role that writes the `guest_cgroup_*` series every 15 seconds. A process that lives less than one interval can still be missed, so check whether the kernel's process table at a kill reaches the log store, which holds what the interval misses.
+- Push it, then apply it with `make exporters` from the Mac mini, whose key the host accepts. Do a check-mode run first: that clone is behind, so other changes of the role can come along.
+- Start a test process in a container that grows for over a minute and stays under the container's limit, and read its growth back from the metrics store.
+- Name the series in the instructions' metrics page, beside the other guest series, and in the runbook's step on the growth.
 
-Then name the new series in the instructions' metrics page, beside the other guest series.
+A process that lives less than one interval can be missed. The kernel's process table covers it: the host's journal holds every row of the table from the case's kill, and the log agent ships that journal without a filter. Only the table's header is confirmed in the log store, so check for the rows at the next kill.
