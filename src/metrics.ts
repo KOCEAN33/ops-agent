@@ -78,6 +78,9 @@ export class Metrics {
   readonly spendRefunded = new Counter("ops_agent_spend_refunded_usd_total", "Reserved model spend refunded after each call, in USD.");
   readonly turns = new Counter("ops_agent_turns_total", "Turn attempts by how they ended.");
   readonly toolCalls = new Counter("ops_agent_tool_calls_total", "Tool calls by tool.");
+  // Counted for each model that declined, so one call counts twice when its
+  // fallback model declines too. The API answers a refusal with a 200.
+  readonly refusals = new Counter("ops_agent_refusals_total", "Model calls a safety classifier declined, by the model that declined.");
   // Observed when a turn ends, done or stopped by its cap. Spend covers every
   // attempt of the turn, duration and tokens the attempt that ended it.
   readonly turnSpend = new Histogram("ops_agent_turn_spend_usd", "Spend of one turn in USD.", [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5]);
@@ -88,7 +91,7 @@ export class Metrics {
   readonly turnOutputTokens = new Histogram("ops_agent_turn_output_tokens", "Output tokens of a turn's last attempt.", [100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4]);
 
   text(): string {
-    const all = [this.spendReserved, this.spendRefunded, this.turns, this.toolCalls, this.turnSpend, this.turnSeconds, this.turnInputTokens, this.turnCacheReadTokens, this.turnOutputTokens];
+    const all = [this.spendReserved, this.spendRefunded, this.turns, this.toolCalls, this.refusals, this.turnSpend, this.turnSeconds, this.turnInputTokens, this.turnCacheReadTokens, this.turnOutputTokens];
     return `${all.map((m) => m.text()).join("\n")}\n`;
   }
 }

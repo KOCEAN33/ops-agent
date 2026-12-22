@@ -44,6 +44,7 @@ function deps(m: MockLanguageModelV4, tools: Record<string, ReadTool>, over: Par
   return {
     model: m,
     price,
+    fallback: null,
     turnCapUsd: 5,
     monthlyCapUsd: 50,
     store: new Store(":memory:"),

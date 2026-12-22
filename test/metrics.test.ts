@@ -37,6 +37,7 @@ function deps(m: MockLanguageModelV4, over: Partial<AgentDeps> = {}): AgentDeps 
   return {
     model: m,
     price,
+    fallback: null,
     turnCapUsd: 20,
     monthlyCapUsd: 50,
     store: new Store(":memory:"),

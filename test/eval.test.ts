@@ -235,7 +235,7 @@ function judge(verdict: { cause: boolean; fix: boolean }) {
       warnings: [],
     }),
   });
-  const deps = { model, price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, turnCapUsd: 5, monthlyCapUsd: 50, store, metrics: new Metrics() };
+  const deps = { model, price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, fallback: null, turnCapUsd: 5, monthlyCapUsd: 50, store, metrics: new Metrics() };
   return { store, run: (repo: string) => grade(deps, "2026-10", turnId!, example().expected, { repo, body: "body" }) };
 }
 

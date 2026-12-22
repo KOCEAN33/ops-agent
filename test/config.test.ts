@@ -22,6 +22,15 @@ test("a listed model takes its price from the built-in table", () => {
   expect(c.price).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
 });
 
+test("a model falls back to a named model at that model's own price", () => {
+  // Claude Sonnet 5 row of https://platform.claude.com/docs/en/about-claude/pricing
+  const sonnet5 = { model: "claude-sonnet-5", price: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } };
+  expect(loadConfig({ ...base, MODEL: "claude-sonnet-5-6" }).fallback).toEqual(sonnet5);
+  // PRICE_* prices the configured model alone.
+  expect(loadConfig({ ...base, MODEL: "claude-sonnet-5-6", ...override }).fallback).toEqual(sonnet5);
+  expect(loadConfig({ ...base, MODEL: "claude-sonnet-5" }).fallback).toBeNull();
+});
+
 test("an unlisted model without a price fails at start", () => {
   expect(() => loadConfig({ ...base, MODEL: "claude-unknown-1" })).toThrow(/PRICE_INPUT/);
 });

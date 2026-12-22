@@ -51,6 +51,7 @@ function deps(m: MockLanguageModelV4, store: Store, compaction: AgentDeps["compa
   return {
     model: m,
     price,
+    fallback: null,
     turnCapUsd: 5,
     monthlyCapUsd: 50,
     store,

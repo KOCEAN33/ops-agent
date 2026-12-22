@@ -15,8 +15,8 @@ model: claude-sonnet-5-6
 #   output: 10
 #   cacheRead: 0.1
 #   cacheWrite: 2.5
-# Above one call's worst case, about 0.4 USD on Claude Sonnet 5.6 with a long
-# history, or a long session's first call is refused.
+# Above one call's worst case, about 0.8 USD on Claude Sonnet 5.6 and its
+# fallback model with a long history, or a long session's first call is refused.
 turnCapUsd: 5
 # Under the Anthropic credit.
 monthlyCapUsd: 50

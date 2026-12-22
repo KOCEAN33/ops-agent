@@ -75,7 +75,8 @@ const SOURCES_WAIT_MS = 5 * 60_000;
 const STEP_TIMEOUT_MS = 10 * 60_000;
 // Each step resends the history, and the spend middleware reserves a call at
 // one input token per prompt byte. At Claude Sonnet 5.6's price, 100 KB of
-// history reserves about 0.26 USD of input on every step.
+// history reserves about 0.26 USD of input on every step, and as much again for
+// its fallback model.
 const COMPACTION = { maskBytes: 50_000, summaryBytes: 100_000 };
 // Every producer of a post, a restart included, is covered by one poll.
 const OUTBOX_POLL_MS = 2_000;
@@ -126,6 +127,7 @@ if (import.meta.main) {
   const agent: AgentDeps = {
     model: anthropic(config.model),
     price: config.price,
+    fallback: config.fallback,
     turnCapUsd: config.turnCapUsd,
     monthlyCapUsd: config.monthlyCapUsd,
     store,
@@ -209,6 +211,7 @@ if (import.meta.main) {
     agent.metrics.spendReserved.inc(model, 0);
     agent.metrics.spendRefunded.inc(model, 0);
     for (const end of ["done", "budget", "monthly-cap", "failed"] as const) agent.metrics.turns.inc({ end }, 0);
+    for (const m of [model, ...(agent.fallback ? [{ model: agent.fallback.model }] : [])]) agent.metrics.refusals.inc(m, 0);
     for (const tool of Object.keys(agent.tools)) agent.metrics.toolCalls.inc({ tool }, 0);
     const m = Bun.serve({ port: config.metricsPort, fetch: metricsHandler(agent.metrics) });
     console.log(`metrics on ${m.url}`);

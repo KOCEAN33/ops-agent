@@ -1,5 +1,6 @@
+import type { AnthropicUsageIteration } from "@ai-sdk/anthropic";
 import { APICallError, type LanguageModel, type LanguageModelMiddleware, type LanguageModelUsage } from "ai";
-import type { Price } from "../config";
+import type { Fallback, Price } from "../config";
 import type { Metrics } from "../metrics";
 import type { Store } from "../store";
 
@@ -9,6 +10,8 @@ export const MAX_OUTPUT_TOKENS = 16_000;
 export interface SpendDeps {
   model: Exclude<LanguageModel, string>;
   price: Price;
+  // Null when the call names no fallback model.
+  fallback: Fallback | null;
   turnCapUsd: number;
   monthlyCapUsd: number;
   store: Store;
@@ -40,6 +43,29 @@ function providerUsage(u: {
   };
 }
 
+// Each attempt the API made for one call, with the model that ran it. Once a
+// fallback model served the call, usage holds that attempt alone. An entry names
+// no model when the requested one ran, and leaves out a cache count of zero:
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing
+function attempts(
+  usage: Parameters<typeof providerUsage>[0],
+  iterations: AnthropicUsageIteration[] | null | undefined,
+  requested: string,
+): { model: string; usage: LanguageModelUsage }[] {
+  if (!iterations?.length) return [{ model: requested, usage: providerUsage(usage) }];
+  return iterations.map((i) => {
+    const cacheRead = i.cacheReadInputTokens ?? 0;
+    const cacheWrite = i.cacheCreationInputTokens ?? 0;
+    return {
+      model: i.model ?? requested,
+      usage: providerUsage({
+        inputTokens: { total: i.inputTokens + cacheRead + cacheWrite, noCache: i.inputTokens, cacheRead, cacheWrite },
+        outputTokens: { total: i.outputTokens },
+      }),
+    };
+  });
+}
+
 // A byte-level tokenizer never makes more tokens than the prompt has UTF-8
 // bytes. The allowance covers what the provider adds outside the prompt, such
 // as the tool-use system prompt.
@@ -56,12 +82,15 @@ export class OverBudget extends Error {
 // parallel, and the reservation is what keeps them under the monthly cap.
 export function spendGuard(d: SpendDeps, month: string, turnId: number, tokens = { input: 0, cacheRead: 0, output: 0 }) {
   let lastWorst = 0;
+  const prices = new Map([[d.model.modelId, d.price]]);
+  if (d.fallback) prices.set(d.fallback.model, d.fallback.price);
   const middleware: LanguageModelMiddleware = {
     specificationVersion: "v4",
     wrapGenerate: async ({ doGenerate, params }) => {
       const inputTokens = Buffer.byteLength(JSON.stringify([params.prompt, params.tools])) + INPUT_ALLOWANCE_TOKENS;
       const outputTokens = params.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
-      const worst = (inputTokens * Math.max(d.price.input, d.price.cacheWrite) + outputTokens * d.price.output) / 1e6;
+      // A declined attempt can bill all its output before the fallback runs.
+      const worst = [...prices.values()].reduce((usd, p) => usd + (inputTokens * Math.max(p.input, p.cacheWrite) + outputTokens * p.output) / 1e6, 0);
       lastWorst = worst;
       const reserved = d.store.reserve(month, turnId, worst, d.turnCapUsd, d.monthlyCapUsd);
       if (reserved !== "ok") throw new OverBudget(reserved);
@@ -69,10 +98,16 @@ export function spendGuard(d: SpendDeps, month: string, turnId: number, tokens =
       let actual = worst;
       try {
         const result = await doGenerate();
-        actual = cost(providerUsage(result.usage), d.price);
-        tokens.input += result.usage.inputTokens.total ?? 0;
-        tokens.cacheRead += result.usage.inputTokens.cacheRead ?? 0;
-        tokens.output += result.usage.outputTokens.total ?? 0;
+        const iterations = result.providerMetadata?.anthropic?.iterations as AnthropicUsageIteration[] | null | undefined;
+        const ran = attempts(result.usage, iterations, d.model.modelId);
+        // The reservation stands for a call that ran a model without a price.
+        if (ran.every((a) => prices.has(a.model))) actual = ran.reduce((usd, a) => usd + cost(a.usage, prices.get(a.model)!), 0);
+        else console.error(JSON.stringify({ msg: "model without a price, reservation kept", models: ran.map((a) => a.model) }));
+        for (const { usage } of ran) {
+          tokens.input += usage.inputTokens ?? 0;
+          tokens.cacheRead += usage.inputTokenDetails.cacheReadTokens ?? 0;
+          tokens.output += usage.outputTokens ?? 0;
+        }
         return result;
       } catch (e) {
         // The API answered with an error status, so it billed nothing. Any

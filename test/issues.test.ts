@@ -39,6 +39,7 @@ function deps(store: Store, m: MockLanguageModelV4, tools: Record<string, ReadTo
   return {
     model: m,
     price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    fallback: null,
     turnCapUsd: 5,
     monthlyCapUsd: 50,
     store,

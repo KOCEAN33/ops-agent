@@ -8,6 +8,7 @@ export const notices = {
   // Also the issue's cause when the turn recorded none.
   turnStopped: "답을 내기 전에 중단했습니다. 이번 조사가 비용 또는 단계 한도에 닿았습니다.",
   noAnswer: "답 없이 끝났습니다. 다시 한 번 요청했지만 model이 텍스트를 내지 않았습니다.",
+  refused: "model의 안전 분류기가 요청을 거부해 답 없이 끝났습니다.",
   monthlyCap: "이번 달 model 비용 한도에 닿았습니다. 알림은 다음 달(UTC)까지 조사하지 않고, Alertmanager를 통해 Discord에는 그대로 옵니다.",
   instructionsMissing: "운영 지침 clone이 없어 기본 지침만으로 조사합니다. 지침 git-sync sidecar의 로그를 확인하세요.",
   seedFailed: "SQLite 파일이 새로 만들어졌는데 metrics store에서 이번 달 model 비용을 읽지 못했습니다. 이번 달 한도는 0부터 셉니다.",

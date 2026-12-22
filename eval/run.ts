@@ -84,6 +84,7 @@ async function runTrial(name: string, c: Case, trial: number, dir: string): Prom
   const agent: AgentDeps = {
     model: anthropic(config.model),
     price: config.price,
+    fallback: config.fallback,
     turnCapUsd: config.turnCapUsd,
     // The store is the trial's own, so its month may hold what the run has left.
     monthlyCapUsd: capUsd - spent,
@@ -123,7 +124,7 @@ async function runTrial(name: string, c: Case, trial: number, dir: string): Prom
     const { handoff } = store.nextIssueWrite()!;
     // The repository IssueQueue would open it on.
     issue = { repo: listed.find((n) => n === handoff.repo) ?? listed[0], body: issueBody(handoff, config.linkHosts, "eval") };
-    const judge = { ...agent, model: anthropic(JUDGE), price: price({}, JUDGE) };
+    const judge = { ...agent, model: anthropic(JUDGE), price: price({}, JUDGE), fallback: null };
     graded = await grade(judge, month, store.addTurn(sessionId, "grade"), c.expected, issue);
   } catch (e) {
     error = String(e);

@@ -5,11 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { APICallError, type LanguageModelUsage } from "ai";
+import { z } from "zod";
 import { cost, MAX_OUTPUT_TOKENS } from "../src/agent/spend";
 import { readInstructions, runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
 import { issueSummaryTool } from "../src/owner/issues";
+import { notices } from "../src/owner/notices";
 import { Store } from "../src/store";
+import { readTool } from "../src/tools/contract";
 import type { GroupKey } from "../src/alert";
 
 // Queues a turn on the group's session, as a notification with a new set of
@@ -70,6 +73,7 @@ function deps(m: MockLanguageModelV4, over: Partial<AgentDeps> = {}): AgentDeps 
   return {
     model: m,
     price,
+    fallback: null,
     turnCapUsd: 5,
     monthlyCapUsd: 50,
     store: new Store(":memory:"),
@@ -369,4 +373,152 @@ test("a request to Claude Sonnet 5.6 sets its effort, asks for caching and drops
   // https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching
   expect(sent[0]!.body.cache_control).toEqual({ type: "ephemeral" });
   expect(sent[0]!.body.tools).toEqual([expect.objectContaining({ name: "issue_summary", strict: true })]);
+});
+
+const fallback = { model: "claude-sonnet-5", price: { input: 1, output: 5, cacheRead: 0.2, cacheWrite: 2 } };
+
+// Claude Sonnet 5.6 over a fake API that answers with the given bodies in
+// order, and the requests it got.
+function claude(...replies: Record<string, unknown>[]) {
+  const sent: { headers: Headers; body: any }[] = [];
+  const provider = createAnthropic({
+    apiKey: "test",
+    fetch: Object.assign(
+      async (_: unknown, init?: RequestInit) => {
+        sent.push({ headers: new Headers(init!.headers), body: JSON.parse(String(init!.body)) });
+        return Response.json({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-6",
+          content: [{ type: "text", text: "ok" }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 0, output_tokens: 0 },
+          ...replies[sent.length - 1],
+        });
+      },
+      { preconnect: () => {} },
+    ),
+  });
+  return { sent, model: provider("claude-sonnet-5-6") as unknown as MockLanguageModelV4 };
+}
+
+const fallbackBlock = { type: "fallback", from: { model: "claude-sonnet-5-6" }, to: { model: "claude-sonnet-5" } };
+const alertA = { alertname: "A", namespace: null };
+
+test("a request names its fallback model with the thinking and effort that model takes", async () => {
+  const c = claude();
+  const d = deps(c.model, { fallback });
+  await runTurn(d, notify(d.store, alertA, "alert"));
+
+  // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/requests
+  expect(c.sent[0]!.body.fallbacks).toEqual([{ model: "claude-sonnet-5", thinking: { type: "adaptive" }, output_config: { effort: "high" } }]);
+  expect(c.sent[0]!.headers.get("anthropic-beta")).toContain("server-side-fallback-2026-06-01");
+});
+
+test("a call a fallback served is charged for both attempts, each at its model's price", async () => {
+  // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing
+  const c = claude({
+    model: "claude-sonnet-5",
+    content: [fallbackBlock, { type: "text", text: "from the fallback" }],
+    usage: {
+      input_tokens: 400_000,
+      output_tokens: 100_000,
+      cache_read_input_tokens: 500_000,
+      iterations: [
+        { type: "message", model: "claude-sonnet-5-6", input_tokens: 1_000_000, output_tokens: 0 },
+        { type: "fallback_message", model: "claude-sonnet-5", input_tokens: 400_000, output_tokens: 100_000, cache_read_input_tokens: 500_000 },
+      ],
+    },
+  });
+  const d = deps(c.model, { fallback, turnCapUsd: 20 });
+  expect(await runTurn(d, notify(d.store, alertA, "first"))).toEqual({ text: "from the fallback" });
+
+  // 1.0 * 3, then 0.4 * 1 + 0.5 * 0.2 + 0.1 * 5.
+  expect(d.store.monthSpend("2026-10")).toBeCloseTo(4, 9);
+  // Input tokens of both attempts, the cached ones included.
+  expect(d.metrics.text()).toContain('ops_agent_turn_input_tokens_sum{model="claude-sonnet-5-6"} 1900000');
+  expect(d.metrics.text()).toContain('ops_agent_refusals_total{model="claude-sonnet-5-6"} 1');
+
+  // The API checks the thinking around the block by the block's place.
+  await runTurn(d, notify(d.store, alertA, "second"));
+  expect(c.sent[1]!.body.messages[1].content).toEqual([fallbackBlock, { type: "text", text: "from the fallback" }]);
+});
+
+test("a call served by a model without a price keeps its whole reservation", async () => {
+  const c = claude({
+    usage: { input_tokens: 1, output_tokens: 1, iterations: [{ type: "fallback_message", model: "claude-unknown-1", input_tokens: 1, output_tokens: 1 }] },
+  });
+  const d = deps(c.model, { fallback });
+  await runTurn(d, notify(d.store, alertA, "alert"));
+  // At least the output both attempts may write, at 15 and 5 USD.
+  expect(d.store.monthSpend("2026-10")).toBeGreaterThan((MAX_OUTPUT_TOKENS * 20) / 1e6);
+});
+
+test("a call is not made when the cap holds the first attempt's worst case but not the fallback's too", async () => {
+  const c = claude();
+  // Output alone is 0.24 USD for the first attempt and 0.32 USD for both.
+  const caps = { turnCapUsd: 0.31 };
+  const alone = deps(c.model, caps);
+  expect(await runTurn(alone, notify(alone.store, alertA, "alert"))).toEqual({ text: "ok" });
+  const both = deps(c.model, { ...caps, fallback });
+  expect(await runTurn(both, notify(both.store, alertA, "alert"))).toEqual({ skipped: "budget" });
+  expect(c.sent).toHaveLength(1);
+});
+
+test("a refused step leaves nothing behind, runs no tool and tells the owner", async () => {
+  // A refusal can come after a whole tool_use block:
+  // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
+  const ran: string[] = [];
+  const probe = readTool({ description: "Reads a thing.", input: z.object({ name: z.string() }), run: async ({ name }) => ran.push(name) });
+  const c = claude(
+    { content: [{ type: "tool_use", id: "toolu_1", name: "probe", input: { name: "first" } }], stop_reason: "tool_use" },
+    {
+      content: [{ type: "text", text: "partial" }, { type: "tool_use", id: "toolu_2", name: "probe", input: { name: "refused" } }],
+      stop_reason: "refusal",
+      stop_details: { type: "refusal", category: "cyber", explanation: null },
+    },
+  );
+  const d = deps(c.model, { fallback, tools: { probe } });
+  const turn = notify(d.store, alertA, "alert");
+  expect(await runTurn(d, turn)).toEqual({ text: "" });
+
+  expect(ran).toEqual(["first"]);
+  expect(c.sent).toHaveLength(2);
+  expect(d.store.nextPost()?.text).toBe(notices.refused);
+  expect(d.store.nextIssueWrite()?.handoff.cause).toBe(notices.refused);
+  expect(d.metrics.text()).toContain('ops_agent_refusals_total{model="claude-sonnet-5-6"} 1');
+});
+
+test("the turn after a refused one sends nothing the classifier declined, and the summary recorded before still reaches the issue", async () => {
+  // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses, Continuing after a refusal
+  const summary = { title: "t", symptom: "s", cause: "found before the refusal", fix: { recommended: "r", alternatives: ["a"], confirm: "c" }, repo: "example-apps" };
+  const c = claude(
+    { content: [{ type: "tool_use", id: "toolu_1", name: "issue_summary", input: summary }], stop_reason: "tool_use" },
+    { content: [], stop_reason: "refusal" },
+  );
+  const d = deps(c.model, { fallback, tools: issueSummaryTool(["example-apps"]) });
+  await runTurn(d, notify(d.store, alertA, "declined text"));
+  expect(d.store.nextIssueWrite()?.handoff.cause).toBe("found before the refusal");
+
+  expect(await runTurn(d, notify(d.store, alertA, "second alert"))).toEqual({ text: "ok" });
+  const messages = JSON.stringify(c.sent[2]!.body.messages);
+  expect(messages).toContain("second alert");
+  expect(messages).not.toContain("declined text");
+  expect(messages).not.toContain("found before the refusal");
+});
+
+test("a refused request for the missing answer is reported as refused", async () => {
+  const c = claude({ content: [{ type: "thinking", thinking: "hm", signature: "s" }] }, { content: [], stop_reason: "refusal" });
+  const d = deps(c.model, { fallback });
+  const turn = notify(d.store, alertA, "alert");
+  await runTurn(d, turn);
+  expect(d.store.nextPost()?.text).toBe(notices.refused);
+});
+
+test("a last step of a fallback block and thinking alone is dropped before the answer is asked for", async () => {
+  const c = claude({ model: "claude-sonnet-5", content: [fallbackBlock, { type: "thinking", thinking: "hm", signature: "s" }] });
+  const d = deps(c.model, { fallback });
+  expect(await runTurn(d, notify(d.store, alertA, "alert"))).toEqual({ text: "ok" });
+  expect(c.sent[1]!.body.messages.map((m: { role: string }) => m.role)).toEqual(["user"]);
 });

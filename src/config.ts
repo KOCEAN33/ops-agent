@@ -9,9 +9,17 @@ export interface Price {
   cacheWrite: number;
 }
 
+// The model the API retries a call on when a safety classifier declines it.
+export interface Fallback {
+  model: string;
+  price: Price;
+}
+
 export interface Config {
   model: string;
   price: Price;
+  // Null for a model with no entry in FALLBACKS, whose refusals then stand.
+  fallback: Fallback | null;
   turnCapUsd: number;
   monthlyCapUsd: number;
   dbPath: string;
@@ -64,8 +72,17 @@ function usd(env: Env, name: string): number {
 const PRICES: Record<string, Price> = {
   "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   "claude-sonnet-5-6": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+};
+
+// Each model's fallback, one its row permits in
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/fallback-models.
+// Anthropic's own routing sends the `cyber` refusals of both to Claude Sonnet 5.
+const FALLBACKS: Record<string, string> = {
+  "claude-sonnet-5-5": "claude-sonnet-5",
+  "claude-sonnet-5-6": "claude-sonnet-5",
 };
 
 const PRICE_VARS = ["PRICE_INPUT", "PRICE_OUTPUT", "PRICE_CACHE_READ", "PRICE_CACHE_WRITE"];
@@ -86,6 +103,13 @@ export function price(env: Env, model: string): Price {
   const listed = PRICES[model];
   if (!listed) throw new Error(`no built-in price for ${model}: set ${PRICE_VARS.join(", ")}`);
   return listed;
+}
+
+// PRICE_* prices the configured model alone, so the fallback's price comes from
+// the table.
+function fallback(model: string): Fallback | null {
+  const to = FALLBACKS[model];
+  return to ? { model: to, price: price({}, to) } : null;
 }
 
 const url = (v: string | undefined) => (v ? v.replace(/\/+$/, "") : null);
@@ -211,6 +235,7 @@ export function loadConfig(env: Env = process.env): Config {
   return {
     model,
     price: price(env, model),
+    fallback: fallback(model),
     turnCapUsd: usd(env, "TURN_CAP_USD"),
     monthlyCapUsd: usd(env, "MONTHLY_CAP_USD"),
     dbPath: required(env, "DB_PATH"),

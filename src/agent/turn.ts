@@ -9,8 +9,9 @@ import {
 } from "ai";
 import { existsSync } from "node:fs";
 import { MAX_OUTPUT_TOKENS, OverBudget, spendGuard, type SpendDeps } from "./spend";
+import type { Fallback } from "../config";
 import { ANSWER_NOW, history, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
-import type { TurnEnd } from "../metrics";
+import type { Metrics, TurnEnd } from "../metrics";
 import { handoff } from "../owner/issues";
 import type { Store, Turn } from "../store";
 import { turnTools, type ReadTool } from "../tools/contract";
@@ -42,13 +43,19 @@ const MAX_STEPS = 25;
 // cacheControl puts the cache breakpoint on each call's last block, so the next
 // step of the turn reads what this one sent. The system prompt ends with the
 // issue's state, which can change between turns, so expect hits within a turn.
-const MODEL_OPTIONS = {
+//
+// The fallback's entry sets its own thinking and effort, since the API answers
+// 400 when that model lacks a setting the request has:
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/requests
+const EFFORT = "high";
+const modelOptions = (fallback: Fallback | null) => ({
   anthropic: {
     cacheControl: { type: "ephemeral" },
-    effort: "high",
+    effort: EFFORT,
     thinking: { type: "adaptive", blockBinding: { prefixMismatchBehavior: "drop_block" } },
+    ...(fallback && { fallbacks: [{ model: fallback.model, thinking: { type: "adaptive" }, output_config: { effort: EFFORT } }] }),
   } satisfies AnthropicLanguageModelOptions,
-};
+});
 
 export interface AgentDeps extends SpendDeps {
   instructions: (alertname: string) => Promise<string>;
@@ -64,6 +71,16 @@ export interface AgentDeps extends SpendDeps {
 // A turn cut off before its answer still tells the owner it ran.
 const STOPPED = notices.turnStopped;
 const NO_ANSWER = notices.noAnswer;
+const REFUSED = notices.refused;
+
+// Stored in place of a refused turn. A request that still holds what a safety
+// classifier declined is usually declined again, which would mute the session:
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
+// The tools only read, so leaving out their calls hides no change to the cluster.
+const REFUSED_TURN: ModelMessage = {
+  role: "user",
+  content: [{ type: "text", text: "A turn of this session was declined by a safety classifier, so its messages are left out here." }],
+};
 
 // Where the session's issue is, for the model's report. The issue is written
 // after the turn, by code, so the model cannot learn it from a tool result.
@@ -87,6 +104,25 @@ const askAgain: LanguageModelMiddleware = {
     return doGenerate();
   },
 };
+
+// Logs each call and counts its refusals. A refused response is partial and can
+// still hold a whole tool call, which must not run, so all its content goes:
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
+const dropRefused = (metrics: Metrics): LanguageModelMiddleware => ({
+  specificationVersion: "v4",
+  wrapGenerate: async ({ doGenerate, model }) => {
+    const result = await doGenerate();
+    const served = result.response?.modelId ?? model.modelId;
+    const refused = result.finishReason.unified === "content-filter";
+    // One block stands for each model that declined before the one that served.
+    const declined = result.content.flatMap((p) => (p.type === "custom" ? [(p.providerMetadata?.anthropic?.from as { model: string }).model] : []));
+    if (refused) declined.push(served);
+    for (const m of declined) metrics.refusals.inc({ model: m });
+    const { category } = (result.providerMetadata?.anthropic?.stopDetails ?? {}) as { category?: string };
+    console.log(JSON.stringify({ msg: "model call", model: served, finishReason: result.finishReason.raw, declined, category, warnings: result.warnings }));
+    return refused ? { ...result, content: [] } : result;
+  },
+});
 
 type Attempt = { text: string } | { skipped: "monthly-cap" | "budget" };
 
@@ -127,9 +163,10 @@ async function attempt(
   const model = wrapLanguageModel({
     model: d.model,
     middleware: [
-      { specificationVersion: "v4", transformParams: async ({ params }) => ({ ...params, providerOptions: MODEL_OPTIONS }) },
+      { specificationVersion: "v4", transformParams: async ({ params }) => ({ ...params, providerOptions: modelOptions(d.fallback) }) },
       // Outside the spend middleware, so each of its calls is charged.
       askAgain,
+      dropRefused(d.metrics),
       middleware,
     ],
   });
@@ -149,6 +186,7 @@ async function attempt(
   let messages: ModelMessage[];
   let text: string;
   let stopped = STOPPED;
+  let refused = false;
   try {
     // The summary call goes through the same model, so it is charged to the turn.
     const summarize = async (input: string) => {
@@ -187,37 +225,41 @@ async function attempt(
     messages = [user, ...finished];
     // Text beside a tool call is a progress note, not the answer.
     text = result.finishReason === "tool-calls" ? "" : result.text;
+    refused = result.finishReason === "content-filter";
     // The loop ends without an answer when the step limit or a cap cuts it
     // after a tool call, or when the model's last step holds only thinking. One
     // call without tools asks for the answer the owner would otherwise never get.
-    if (!text.trim() && !overBudget(1)) {
+    // The same request after a refusal is usually refused again.
+    if (!text.trim() && !refused && !overBudget(1)) {
       console.log(JSON.stringify({ msg: "turn ended without an answer", sessionId: turn.sessionId, finishReason: result.finishReason, steps: result.steps.length }));
-      // A last step of thinking alone has nothing to show, and an assistant
-      // message with no text or tool call is not worth the risk of a refusal.
+      // A last step of thinking alone, or after the block that marks a fallback,
+      // has nothing to show, and an assistant message with no text or tool call
+      // is not worth the risk of an API error.
       const last = messages.at(-1)!;
-      if (last.role === "assistant" && Array.isArray(last.content) && last.content.every((p) => p.type === "reasoning")) messages.pop();
-      messages.push(ANSWER_NOW);
+      if (last.role === "assistant" && Array.isArray(last.content) && last.content.every((p) => p.type === "reasoning" || p.type === "custom")) messages.pop();
       const answer = await generateText({
         model,
         instructions,
-        messages: [...past, ...messages],
+        messages: [...past, ...messages, ANSWER_NOW],
         tools,
         toolChoice: "none",
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         timeout: { stepMs: d.stepTimeoutMs },
       });
-      messages.push(...answer.responseMessages);
+      refused = answer.finishReason === "content-filter";
+      messages.push(ANSWER_NOW, ...answer.responseMessages);
       text = answer.text.trim() ? answer.text : "";
       stopped = NO_ANSWER;
     }
+    if (refused) stopped = REFUSED;
   } catch (e) {
     // The SDK wraps an error thrown on a retry in a RetryError.
-    const refused = e instanceof OverBudget ? e : RetryError.isInstance(e) ? e.lastError : null;
-    if (!(refused instanceof OverBudget)) throw e;
+    const over = e instanceof OverBudget ? e : RetryError.isInstance(e) ? e.lastError : null;
+    if (!(over instanceof OverBudget)) throw e;
     const turnSpent = d.store.turnSpend(turn.id);
     // With no step finished, nothing the turn did is lost by running it again
     // once the month has room.
-    if (refused.cap === "monthly-cap" && finished.length === 0) {
+    if (over.cap === "monthly-cap" && finished.length === 0) {
       console.log(JSON.stringify({ msg: "turn deferred by monthly cap", sessionId: turn.sessionId, turnSpent }));
       return { skipped: "monthly-cap" };
     }
@@ -229,7 +271,7 @@ async function attempt(
   if (overBudget(1)) {
     console.log(JSON.stringify({ msg: "turn stopped at spend cap", sessionId: turn.sessionId, turnSpent: d.store.turnSpend(turn.id) }));
   }
-  d.store.endTurn(turn.id, "done", messages, text || stopped, handoffOf(messages, text || null, stopped));
+  d.store.endTurn(turn.id, "done", refused ? [REFUSED_TURN] : messages, text || stopped, handoffOf(messages, text || null, stopped));
   return { text };
 }
 
