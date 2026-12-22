@@ -52,6 +52,8 @@ A session that never calls `issue_repository` files on the default repository, a
 
 Nothing measures whether a change of prompt, tool or model makes diagnoses better or worse. Start with the 8 closed issues that record their fix: replay each alert against recorded tool results, and grade the cause, the repository and the options against the recorded fix. Run it on demand before a change of prompt, tool or model.
 
+The store holds the first turn of all 8. `gitops_read` and `gitops_search` give the recorded results byte for byte when run on the GitOps repositories at the last commit before the alert, so they need no recording and also answer calls the recorded turn never made. Metrics, logs and cluster state come from the recording alone. Keep the cases out of the GitOps repositories: the agent searches those and would find the answers.
+
 ### 9. Cache the prompt
 
 89% of spend over the last 9 turns on Claude Sonnet 5.5 was input, resent at full price on each step. Add `cacheControl` to `MODEL_OPTIONS`. The system prompt ends with the issue's state, which changes between turns, so expect hits within a turn. The spend math already prices cache reads and 5-minute writes. Confirm with the cache-read tokens of a real turn, which no metric shows yet.
@@ -66,6 +68,5 @@ A safety refusal arrives as HTTP 200 with finish reason `content-filter`, and to
 
 ### 12. Close the standards gaps
 
-- `docs/plans/stopgaps.md` names a cluster namespace, which the threat model keeps out of this public repository. Reword it. Git history keeps the name.
 - The tool, loop and model-provider pages of the owner's standards are audited. Open from them, beyond the steps above: a turn cut by a limit is stored as `done` and its post does not say so, failed calls are capped only when identical, and tool descriptions leave out their limits and when not to use them.
 - About 30 other pages are not audited, at roughly 100,000 tokens a page.
