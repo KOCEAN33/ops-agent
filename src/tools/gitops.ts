@@ -115,7 +115,7 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
   const listed = names.join(", ");
   return {
     gitops_read: readTool({
-      description: `Read a file or list a directory in a GitOps repository at main. The repositories: ${listed}. Paths are relative to the repository root, and an empty path lists the root. A file too long for one result stops at a line and says which offset to read next. For the lines around a gitops_search match, give an offset and a limit.`,
+      description: `Read a file or list a directory in a GitOps repository at main. The repositories: ${listed}. Paths are relative to the repository root, and an empty path lists the root. A file too long for one result stops at a line and says which offset to read next. For the lines around a gitops_search match, give an offset and a limit. It shows what is declared, not what runs: read the live object with kube_get. For the file as it was before a change, use gitops_read_at. Values in a Secret manifest come back redacted, and a file over 1 MB or a binary one is refused.`,
       input: z.object({
         repo,
         path: z.string().max(500),
@@ -137,7 +137,7 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
       },
     }),
     gitops_search: readTool({
-      description: `Find lines containing a text in a GitOps repository, ignoring case. The repositories: ${listed}. Returns up to ${MAX_MATCHES} matches with their path and line number.`,
+      description: `Find lines containing a text in a GitOps repository, ignoring case. The repositories: ${listed}. The text is matched as written, not as a pattern, within one line. Returns up to ${MAX_MATCHES} matches with their path and line number, each line cut at ${MAX_LINE} characters. Use it to find where a name or setting is declared, and gitops_read once you know the file. It sees main as it is now, so use gitops_commits for what changed. Files over 1 MB are skipped, so no match does not prove the text is absent.`,
       input: z.object({
         repo,
         text: z.string().min(2).max(200),
@@ -198,7 +198,7 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
   const sha = z.string().regex(/^[0-9a-f]{7,40}$/).describe("From gitops_commits.");
   return {
     gitops_commits: readTool({
-      description: `List the commits on main of a GitOps repository, newest first, as a short sha, the commit time and the subject. The repositories: ${listed}. A change that landed just before a failure began, or just before it cleared, is its likely cause or fix. The repository also holds upgrades of the platform's own components, so list it whole before narrowing to a path.`,
+      description: `List the commits on main of a GitOps repository, newest first, as a short sha, the commit time and the subject. The repositories: ${listed}. A change that landed just before a failure began, or just before it cleared, is its likely cause or fix. The repository also holds upgrades of the platform's own components, so list it whole before narrowing to a path. A commit's time is not when the cluster took it, so check that the change is live before you call it the cause. Returns at most ${MAX_COMMITS} commits and no file names: use gitops_commit for those.`,
       input: z.object({
         repo,
         path: z.string().max(500).optional().describe("Only commits that touch this file or directory."),
@@ -220,7 +220,7 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
       },
     }),
     gitops_commit: readTool({
-      description: `Read one commit of a GitOps repository: its whole message, its parent and the files it changed, without their diffs. The repositories: ${listed}. To see what it changed in a file, read the file with gitops_read_at at the commit and at its parent, where a renamed file has its \`from\` path.`,
+      description: `Read one commit of a GitOps repository: its whole message, its parent and the files it changed, without their diffs. The repositories: ${listed}. To see what it changed in a file, read the file with gitops_read_at at the commit and at its parent, where a renamed file has its \`from\` path. Use it on a commit gitops_commits listed, not to look for one. It lists at most ${MAX_FILES} files and cuts the message at ${MAX_MESSAGE} characters.`,
       input: z.object({ repo, sha }),
       run: async ({ repo, sha }) => {
         const c = (await get(repo, `/commits/${sha}`, "List the commits with gitops_commits to find the sha.")) as Commit;
@@ -236,7 +236,7 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
       },
     }),
     gitops_read_at: readTool({
-      description: `Read a file in a GitOps repository as it was at a commit. The repositories: ${listed}. Confirm that a suspected commit made a change by reading the file at the commit and at its parent, which gitops_commit names. Use gitops_read for the file as it is now, and for directories. A file too long for one result stops at a line and says which offset to read next.`,
+      description: `Read a file in a GitOps repository as it was at a commit. The repositories: ${listed}. Confirm that a suspected commit made a change by reading the file at the commit and at its parent, which gitops_commit names. Use gitops_read for the file as it is now, and for directories. A file too long for one result stops at a line and says which offset to read next, and one over 1 MB or a binary one is refused.`,
       input: z.object({ repo, sha, path: z.string().max(500).describe("The file, relative to the repository root."), offset, limit }),
       run: async ({ repo, sha, path, offset = 1, limit }) => {
         const parts = path.split("/");

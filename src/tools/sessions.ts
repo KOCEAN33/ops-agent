@@ -13,7 +13,7 @@ const isoMs = (ms: number | null) => ms && new Date(ms).toISOString();
 export function sessionTools(store: Store): Record<string, ReadTool> {
   return {
     sessions: readTool({
-      description: `Read what this agent found in its other alert sessions. Without arguments, lists every open session, so you can see whether another alert shares this one's cause. With an alert name or a namespace, lists closed sessions too, so you can see what earlier alerts there came to. Returns the newest ${MAX_SESSIONS}, this alert's own session included, each with its latest title, cause and issue. A session that has not handed off yet has none of these. A cause is what the agent believed then, not a verified fact, and the list does not say which fix was made.`,
+      description: `Read what this agent found in its other alert sessions. Without arguments, lists every open session, so you can see whether another alert shares this one's cause. With an alert name or a namespace, lists closed sessions too, so you can see what earlier alerts there came to. Returns the newest ${MAX_SESSIONS}, this alert's own session included, each with its latest title, cause and issue. A session that has not handed off yet has none of these. A cause is what the agent believed then, not a verified fact, and the list does not say which fix was made. Use it to connect alerts, not as evidence of the cluster's state: confirm what it says with another read before you rely on it.`,
       input: z.object({
         alertname: z.string().max(200).optional().describe("An exact alertname, such as KubeJobFailed."),
         namespace: z.string().max(200).optional().describe("An exact namespace. A cluster-wide alert has none, so find it by alertname."),

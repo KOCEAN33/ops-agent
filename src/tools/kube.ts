@@ -122,7 +122,7 @@ export function kubeTools(c: KubeConn, extra: ExtraKind[] = []): Record<string, 
   const kind = z.enum(Object.keys(kinds) as [string, ...string[]]);
   return {
     kube_get: readTool({
-      description: "Read one Kubernetes object in full. Env values come back redacted, and an annotation over 500 characters as its length. A kind with a dot is a custom resource, named resource.group.",
+      description: `Read one Kubernetes object in full, as it is now. Use it for a spec, a status or a condition once you know the name, and kube_list to find the name. It holds no past state: use the metrics or the logs for that, and gitops_read for what is declared. Env values come back redacted, and an annotation over ${MAX_ANNOTATION_CHARS} characters as its length. Secrets and ConfigMaps cannot be read. A kind with a dot is a custom resource, named resource.group.`,
       input: z.object({
         kind,
         namespace: namespace.optional().describe("Required for namespaced kinds."),
@@ -146,7 +146,7 @@ export function kubeTools(c: KubeConn, extra: ExtraKind[] = []): Record<string, 
     }),
     kube_list: readTool({
       description:
-        "List Kubernetes objects of one kind as the table `kubectl get` prints. Omit the namespace to list every namespace. Use events to see why a pod or job failed.",
+        `List Kubernetes objects of one kind as the table \`kubectl get\` prints. Omit the namespace to list every namespace. Use events to see why a pod or job failed. The cluster drops events after a short time, so an empty list does not prove nothing happened. Returns at most ${MAX_ROWS} rows, in no order of time, so narrow a long list with a selector. The table leaves out most of each object: use kube_get for its spec or conditions.`,
       input: z.object({
         kind,
         namespace: namespace.optional(),
@@ -179,7 +179,7 @@ export function kubeTools(c: KubeConn, extra: ExtraKind[] = []): Record<string, 
     }),
     kube_logs: readTool({
       description:
-        "Read the last lines of one container's log. Set previous to read the run before the last restart, which holds why a crashed container exited.",
+        `Read the last lines of one container's log, at most ${MAX_LOG_LINES} lines and ${MAX_LOG_CHARS} characters. Set previous to read the run before the last restart, which holds why a crashed container exited. Only a pod that still exists has a log here, and only its current and previous run. For a deleted pod, an earlier run, a time range or a search by text, use a log query tool when you have one.`,
       input: z.object({
         namespace,
         pod: name,

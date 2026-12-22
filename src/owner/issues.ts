@@ -40,7 +40,7 @@ export function issueSummaryTool(names: string[]): Record<string, ReadTool> {
   return {
     [ISSUE_SUMMARY]: readTool({
       description:
-        "Record this alert group's issue: a title, the symptom, the cause and the fix as you understand them now, and the repository the fix belongs in. Each call replaces the whole issue body, so state everything the owner needs to fix the root cause. Call it once per turn, before your answer.",
+        "Record this alert group's issue: a title, the symptom, the cause and the fix as you understand them now, and the repository the fix belongs in. Each call replaces the whole issue body, so state everything the owner needs to fix the root cause. Call it once per turn, before your answer and after your last read. It only records: it changes nothing in the cluster and opens no issue at that moment, and it is not your answer to the owner.",
       input: z.object({
         title: z.string().describe("The problem behind the alert in a few words, such as which workload fails and how. It names the alert's Discord thread, so the owner can tell threads apart later."),
         symptom: z.string().describe("What fired and what the owner would see, in markdown."),

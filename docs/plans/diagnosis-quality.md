@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: look for the real alert of 9, then the tool descriptions of 12, whose eval run needs the owner. 8 has a run open that needs the owner too.
+Order: look for the real alert of 9, then run the eval of 8 on the tool descriptions, which needs the owner.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -30,6 +30,8 @@ The last run's cap of 12 left no room for its last trial, the third of a case th
 
 One case fails most, 5 of its 9 trials: its issue leaves open why the killed process grew, or recommends a higher limit.
 
+Open: the tool descriptions state their limits and when not to use them, and no run covers them. Run the 8 cases before they are pushed, and compare with the table.
+
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
 
 ### 9. Confirm on a real alert
@@ -38,5 +40,4 @@ Every change here is deployed with v0.12.0, live since 2026-12-22 18:06 UTC, and
 
 ### 12. Close the standards gaps
 
-- The tool, loop and model-provider pages of the owner's standards are audited. Open from them, beyond the steps above: tool descriptions leave out their limits and when not to use them. A changed description changes the prompt, so an eval run follows it.
-- About 30 other pages are not audited, at roughly 100,000 tokens a page.
+- The tool, loop and model-provider pages of the owner's standards are audited, and what they found is built. About 30 other pages are not audited, at roughly 100,000 tokens a page.

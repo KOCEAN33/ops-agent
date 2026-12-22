@@ -116,7 +116,7 @@ interface RuleGroup {
 export function promTools(d: QueryDeps): Record<string, ReadTool> {
   return {
     promql: readTool({
-      description: "Run a PromQL instant query. Returns each series' labels and value.",
+      description: `Run a PromQL instant query. Returns each series' labels and value at one time, for at most ${MAX_SERIES} series, so aggregate or use topk on a wide query. Use it for a state now or at a given moment, and promql_range to see when something changed. An empty result can mean the metric or label does not exist, not that the value is zero.`,
       input: z.object({ query: z.string().max(2_000), time: time.optional().describe("Defaults to now.") }),
       run: async ({ query, time: t }, signal) => {
         const s = at(t, d.now(), 0);
@@ -125,7 +125,7 @@ export function promTools(d: QueryDeps): Record<string, ReadTool> {
       },
     }),
     promql_range: readTool({
-      description: `Run a PromQL range query. Returns each series' [unix seconds, value] samples, at most ${MAX_POINTS} per series.`,
+      description: `Run a PromQL range query. Returns each series' [unix seconds, value] samples, at most ${MAX_POINTS} per series and ${MAX_SERIES} series. Use it to place when a change began, and promql for one value. A change shorter than the step can fall between two samples, so narrow the range around it before you date it.`,
       input: z.object({
         query: z.string().max(2_000),
         start: time.optional().describe("Defaults to 1h."),
@@ -150,7 +150,7 @@ export function promTools(d: QueryDeps): Record<string, ReadTool> {
     }),
     alert_rule: readTool({
       description:
-        "Read the alerting rules with an exact alert name: each one's expression, for duration, labels and state. Use it to see what an alert tests before reading its series.",
+        "Read the alerting rules with an exact alert name: each one's expression, for duration, labels and state. Use it to see what an alert tests before reading its series. It takes one exact name, not a pattern, and does not list the rules. It shows the rule and its state now: for when the alert fired, query its series with promql_range. The labels are the rule's own, not those of one firing alert.",
       input: z.object({ name: z.string().max(200).describe("The alertname, such as KubeJobFailed.") }),
       run: async ({ name }, signal) => {
         // The filter is asked for and applied here too, since an older server ignores it.
@@ -181,7 +181,7 @@ const ns = (s: number) => String(BigInt(Math.round(s * 1000)) * 1_000_000n);
 export function lokiTools(d: QueryDeps): Record<string, ReadTool> {
   return {
     logql: readTool({
-      description: `Run a LogQL query against Loki. A log query returns the newest lines first, under the streams' indexed labels. A line over ${MAX_LINE} characters keeps its first ${LINE_HEAD} and last ${LINE_TAIL} and says how many it left out: read the rest with a line_format stage such as | line_format "{{ __line__ | substr ${LINE_HEAD} 700 }}". Fields a parser stage extracts stay in the line, not in labels. A metric query returns series.`,
+      description: `Run a LogQL query against Loki. A log query returns the newest lines first, under the streams' indexed labels. A line over ${MAX_LINE} characters keeps its first ${LINE_HEAD} and last ${LINE_TAIL} and says how many it left out: read the rest with a line_format stage such as | line_format "{{ __line__ | substr ${LINE_HEAD} 700 }}". Fields a parser stage extracts stay in the line, not in labels. A metric query returns series. Use it for logs over a time range, for a pod that is gone, or across pods, and kube_logs for the last lines of one running pod. Returns at most 200 lines, so filter by labels and text first, and count with a metric query instead of reading lines. No lines can mean a label that does not match, not that nothing was logged.`,
       input: z.object({
         query: z.string().max(2_000),
         start: time.optional().describe("Defaults to 1h."),
