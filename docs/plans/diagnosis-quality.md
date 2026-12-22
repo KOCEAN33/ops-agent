@@ -49,7 +49,7 @@ A session that never calls `issue_repository` files on the default repository, a
 
 ### 8. Run the eval baseline
 
-`eval/run.ts` replays the 8 closed issues that record their fix and grades the cause, the repository and the fix (`docs/guides/evals.md`). Two of the 8 come from one incident. The baseline is still to run: once with `--record`, so the recordings cover the queries the model makes, then the runs to compare against without it. Check the judge by hand against that run's transcripts before trusting its counts.
+`eval/run.ts` replays the 8 closed issues that record their fix and grades the cause, the repository and the fix (`docs/guides/evals.md`). Two of the 8 come from one incident. The `--record` pass is done and its grades are checked by hand: 6 of 8 passed for 3.91 USD, and one of the two failures came from an expected cause the first turn could not know, since corrected. That pass is not the baseline, since it grew the recordings as it went. The baseline is still to run: 3 trials of each case without `--record`, before any change to a prompt, tool or model. Runs use the API key in the `.env` for local runs, never the production key.
 
 ### 9. Cache the prompt
 
