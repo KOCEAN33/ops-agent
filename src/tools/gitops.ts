@@ -75,7 +75,7 @@ async function walk(top: string, dir: string): Promise<string[]> {
 
 async function text(file: string, path: string) {
   if ((await stat(file)).size > MAX_FILE_BYTES) {
-    throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "Use gitops_search to find the lines you need.");
+    throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "No tool reads or searches a file this large. Read another file, or say this one was not checked.");
   }
   return textOnly(await readFile(file, "utf8"), path);
 }
@@ -220,16 +220,17 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
       },
     }),
     gitops_commit: readTool({
-      description: `Read one commit of a GitOps repository: its whole message, its parent and the files it changed, without their diffs. The repositories: ${listed}. To see what it changed in a file, read the file with gitops_read_at at the commit and at its parent, where a renamed file has its \`from\` path. Use it on a commit gitops_commits listed, not to look for one. It lists at most ${MAX_FILES} files and cuts the message at ${MAX_MESSAGE} characters.`,
+      description: `Read one commit of a GitOps repository: its message, its parent and the files it changed, without their diffs. The repositories: ${listed}. To see what it changed in a file, read the file with gitops_read_at at the commit and at its parent, where a renamed file has its \`from\` path. Use it on a commit gitops_commits listed, not to look for one. It lists at most ${MAX_FILES} files and cuts the message at ${MAX_MESSAGE} characters.`,
       input: z.object({ repo, sha }),
       run: async ({ repo, sha }) => {
         const c = (await get(repo, `/commits/${sha}`, "List the commits with gitops_commits to find the sha.")) as Commit;
         const files = c.files ?? [];
+        const { message } = c.commit;
         return {
           sha: c.sha.slice(0, SHORT_SHA),
           ...(c.parents?.[0] && { parent: c.parents[0].sha.slice(0, SHORT_SHA) }),
           date: c.commit.committer?.date,
-          message: c.commit.message.slice(0, MAX_MESSAGE),
+          message: message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}\n[cut ${message.length - MAX_MESSAGE} more characters]` : message,
           files: files.slice(0, MAX_FILES).map((f) => ({ path: f.filename, ...(f.previous_filename && { from: f.previous_filename }), status: f.status, additions: f.additions, deletions: f.deletions })),
           ...(files.length > MAX_FILES ? { more: `${files.length - MAX_FILES} more files` } : {}),
         };
@@ -248,7 +249,7 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
         const c = (await get(repo, `/contents/${parts.map(encodeURIComponent).join("/")}?ref=${sha}`, missing)) as Content | unknown[];
         if (Array.isArray(c) || c.type !== "file") throw new ToolError(`${path} is not a file at ${sha}`, "Read one of the files gitops_commit lists.");
         // GitHub leaves the content out of an answer for a larger file.
-        if (c.encoding !== "base64") throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "Use gitops_search to find the lines you need in the file as it is now.");
+        if (c.encoding !== "base64") throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "No tool reads or searches a file this large. Read another file, or say this one was not checked.");
         return lines(path, textOnly(Buffer.from(c.content, "base64").toString("utf8"), path), offset, limit);
       },
     }),

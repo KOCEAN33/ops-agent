@@ -106,6 +106,12 @@ test("gitops_commit returns the whole message and each changed file without its 
   });
 });
 
+test("gitops_commit says when it cut a long message", async () => {
+  respond = () => Response.json({ sha: "2f51838c0f00", commit: { message: "x".repeat(2_500), committer: null }, files: [] });
+  const { message } = (await tools.gitops_commit!.run({ repo: "example-apps", sha: "2f51838c0f" }, signal)) as { message: string };
+  expect(message).toBe(`${"x".repeat(2_000)}\n[cut 500 more characters]`);
+});
+
 // GitHub wraps the base64 in lines.
 const contents = (text: string, over = {}) =>
   Response.json({ type: "file", encoding: "base64", size: text.length, content: Buffer.from(text).toString("base64").replace(/(.{60})/g, "$1\n"), ...over });
