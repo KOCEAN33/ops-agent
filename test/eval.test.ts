@@ -199,6 +199,15 @@ test("one commit shows its message and the files it changed", async () => {
   });
 });
 
+test("a file reads as it was at a commit, up to the case's commit", async () => {
+  const { before, fix, tools } = await history();
+  const read = (sha: string, path = "app/job.yaml") => tools.gitops_read_at!.run({ repo: "gitops", sha, path }, signal);
+
+  expect(await read(before.slice(0, 10))).toMatchObject({ content: "memory: 64Mi\n" });
+  expect(await failure(read(fix))).toBeInstanceOf(ToolError);
+  expect(await failure(read(before, "app/missing.yaml"))).toBeInstanceOf(ToolError);
+});
+
 test("the checkout holds each repository at the case's commit, without the fix", async () => {
   const { c, clones } = await history();
   const dir = mkdtempSync(join(tmpdir(), "eval-checkout-"));

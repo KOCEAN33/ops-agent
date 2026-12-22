@@ -95,7 +95,7 @@ export async function checkout(c: Case, clones: string, dir: string) {
 
 const STATUS: Record<string, string> = { A: "added", M: "modified", D: "removed", T: "changed" };
 
-// Answers the two GitHub calls of the commit history tools from the clones, with
+// Answers the GitHub calls of the commit history tools from the clones, with
 // each repository's main ending at the case's commit.
 export function localHistory(c: Case, clones: string): GitHubApp {
   const tips = new Map(c.repos.map((r) => [r.repo, r.sha]));
@@ -104,23 +104,29 @@ export function localHistory(c: Case, clones: string): GitHubApp {
       const tip = tips.get(repo)!;
       const git = (...args: string[]) => $`git --literal-pathspecs -C ${join(clones, repo.split("/")[1]!)} ${args}`.quiet().nothrow();
       const commits = async (...args: string[]) =>
-        (await git("log", "--format=%H%x00%cI%x00%B%x1e", ...args))
+        (await git("log", "--format=%H%x00%P%x00%cI%x00%B%x1e", ...args))
           .text()
           .split("\x1e\n")
           .filter(Boolean)
           .map((r) => {
-            const [sha, date, message] = r.split("\0") as [string, string, string];
+            const [sha, parents, date, message] = r.split("\0") as [string, string, string, string];
             // GitHub gives the time in UTC, without a fraction.
             const utc = new Date(date).toISOString().replace(".000Z", "Z");
-            return { sha, commit: { message: message.trimEnd(), committer: { date: utc } } };
+            return { sha, parents: parents.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.trimEnd(), committer: { date: utc } } };
           });
       const { pathname, searchParams: q } = new URL(path, "http://history.invalid");
       if (pathname === "/commits") {
         const window = (["since", "until"] as const).flatMap((k) => (q.has(k) ? [`--${k}=${q.get(k)}`] : []));
         return Response.json(await commits("-n", q.get("per_page")!, ...window, tip, "--", ...(q.has("path") ? [q.get("path")!] : [])));
       }
-      const sha = pathname.split("/")[2]!;
+      const file = /^\/contents\/(.+)$/.exec(pathname)?.[1];
+      const sha = file ? q.get("ref")! : pathname.split("/")[2]!;
       if ((await git("merge-base", "--is-ancestor", sha, tip)).exitCode !== 0) return new Response(null, { status: 404 });
+      if (file) {
+        const blob = await git("cat-file", "blob", `${sha}:${decodeURIComponent(file)}`);
+        if (blob.exitCode !== 0) return new Response(null, { status: 404 });
+        return Response.json({ type: "file", encoding: "base64", content: blob.stdout.toString("base64") });
+      }
       const [commit] = await commits("-n", "1", sha);
       const rows = async (format: string) =>
         (await git("diff-tree", "--no-commit-id", "--root", "-r", "-m", "--first-parent", format, sha)).text().split("\n").filter(Boolean).map((l) => l.split("\t"));

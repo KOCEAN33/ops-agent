@@ -77,7 +77,10 @@ async function text(file: string, path: string) {
   if ((await stat(file)).size > MAX_FILE_BYTES) {
     throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "Use gitops_search to find the lines you need.");
   }
-  const t = await readFile(file, "utf8");
+  return textOnly(await readFile(file, "utf8"), path);
+}
+
+function textOnly(t: string, path: string): string {
   if (t.includes("\0")) throw new ToolError(`${path} is a binary file`, "Read a text file instead.");
   return redactSecrets(t);
 }
@@ -101,6 +104,9 @@ function lines(path: string, whole: string, offset: number, limit = Infinity) {
   return part(end);
 }
 
+const offset = z.number().int().min(1).optional().describe("The first line to return, counted from 1. Defaults to 1.");
+const limit = z.number().int().min(1).optional().describe("Lines to return. Defaults to as many as fit.");
+
 // dir holds one clone per repository, at <dir>/<name>/current. names are the
 // repository names without their owner, so the model never sees an owner.
 export function gitopsTools(dir: string, names: [string, ...string[]]): Record<string, ReadTool> {
@@ -113,8 +119,8 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
       input: z.object({
         repo,
         path: z.string().max(500),
-        offset: z.number().int().min(1).optional().describe("The first line to return, counted from 1. Defaults to 1."),
-        limit: z.number().int().min(1).optional().describe("Lines to return. Defaults to as many as fit."),
+        offset,
+        limit,
       }),
       run: async ({ repo, path, offset = 1, limit }) => {
         const { real, rel } = await resolve(root(repo), path);
@@ -165,8 +171,16 @@ export function gitopsTools(dir: string, names: [string, ...string[]]): Record<s
 
 interface Commit {
   sha: string;
+  parents?: { sha: string }[];
   commit: { message: string; committer: { date: string } | null };
-  files?: { filename: string; status: string; additions: number; deletions: number }[];
+  files?: { filename: string; previous_filename?: string; status: string; additions: number; deletions: number }[];
+}
+
+// GitHub's answer for one path. A directory comes as an array instead.
+interface Content {
+  type: string;
+  encoding: string;
+  content: string;
 }
 
 // The clones hold main's tip alone, so history comes from GitHub. repos are
@@ -181,6 +195,7 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
     if (res.status === 404 || res.status === 422) throw new ToolError(`GitHub does not know it: ${res.status}`, missing);
     throw new ToolError(`GitHub answered ${res.status}`, "Try once more, or answer with what you have and say the history was not read.");
   };
+  const sha = z.string().regex(/^[0-9a-f]{7,40}$/).describe("From gitops_commits.");
   return {
     gitops_commits: readTool({
       description: `List the commits on main of a GitOps repository, newest first, as a short sha, the commit time and the subject. The repositories: ${listed}. A change that landed just before a failure began, or just before it cleared, is its likely cause or fix. The repository also holds upgrades of the platform's own components, so list it whole before narrowing to a path.`,
@@ -205,18 +220,36 @@ export function gitopsHistoryTools(app: GitHubApp, repos: string[], now: () => D
       },
     }),
     gitops_commit: readTool({
-      description: `Read one commit of a GitOps repository: its whole message and the files it changed, without their diffs. The repositories: ${listed}. Read a changed file as it is now with gitops_read.`,
-      input: z.object({ repo, sha: z.string().regex(/^[0-9a-f]{7,40}$/).describe("From gitops_commits.") }),
+      description: `Read one commit of a GitOps repository: its whole message, its parent and the files it changed, without their diffs. The repositories: ${listed}. To see what it changed in a file, read the file with gitops_read_at at the commit and at its parent, where a renamed file has its \`from\` path.`,
+      input: z.object({ repo, sha }),
       run: async ({ repo, sha }) => {
         const c = (await get(repo, `/commits/${sha}`, "List the commits with gitops_commits to find the sha.")) as Commit;
         const files = c.files ?? [];
         return {
           sha: c.sha.slice(0, SHORT_SHA),
+          ...(c.parents?.[0] && { parent: c.parents[0].sha.slice(0, SHORT_SHA) }),
           date: c.commit.committer?.date,
           message: c.commit.message.slice(0, MAX_MESSAGE),
-          files: files.slice(0, MAX_FILES).map((f) => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions })),
+          files: files.slice(0, MAX_FILES).map((f) => ({ path: f.filename, ...(f.previous_filename && { from: f.previous_filename }), status: f.status, additions: f.additions, deletions: f.deletions })),
           ...(files.length > MAX_FILES ? { more: `${files.length - MAX_FILES} more files` } : {}),
         };
+      },
+    }),
+    gitops_read_at: readTool({
+      description: `Read a file in a GitOps repository as it was at a commit. The repositories: ${listed}. Confirm that a suspected commit made a change by reading the file at the commit and at its parent, which gitops_commit names. Use gitops_read for the file as it is now, and for directories. A file too long for one result stops at a line and says which offset to read next.`,
+      input: z.object({ repo, sha, path: z.string().max(500).describe("The file, relative to the repository root."), offset, limit }),
+      run: async ({ repo, sha, path, offset = 1, limit }) => {
+        const parts = path.split("/");
+        // fetch resolves dot segments, which would reach other API paths.
+        if (parts.some((p) => p === "" || p === "." || p === "..")) {
+          throw new ToolError(`${path} is not a path inside the repository`, "Give the file's path from the repository root, such as one gitops_commit lists.");
+        }
+        const missing = "Check the path and the sha with gitops_commit. A file the commit removed is still there at its parent, one it renamed is there under its old path, and one it added is not.";
+        const c = (await get(repo, `/contents/${parts.map(encodeURIComponent).join("/")}?ref=${sha}`, missing)) as Content | unknown[];
+        if (Array.isArray(c) || c.type !== "file") throw new ToolError(`${path} is not a file at ${sha}`, "Read one of the files gitops_commit lists.");
+        // GitHub leaves the content out of an answer for a larger file.
+        if (c.encoding !== "base64") throw new ToolError(`${path} is over ${MAX_FILE_BYTES} bytes`, "Use gitops_search to find the lines you need in the file as it is now.");
+        return lines(path, textOnly(Buffer.from(c.content, "base64").toString("utf8"), path), offset, limit);
       },
     }),
   };
