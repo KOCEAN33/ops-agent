@@ -6,7 +6,7 @@ The cases hold cluster data, so they live in a private repository, which `EVAL_D
 
 ## Run
 
-Each run costs money, so ask the owner first. `--cap-usd` bounds the whole run, the judge included. A trial starts only while the cap holds its worst case, the turn cap plus 1 USD, and a run that reports trials not run does not compare with another.
+Each run costs money, so ask the owner first. Use the key for local runs, never the production key, whose rate limit the live agent needs. `--cap-usd` bounds the whole run, the judge included. A trial starts only while the cap holds its worst case, the turn cap plus 1 USD, and a run that reports trials not run does not compare with another.
 
 ```
 EVAL_DIR=<cases checkout> EVAL_CLONES=<parent of the GitOps clones> INSTRUCTIONS_DIR=<instructions checkout> \
