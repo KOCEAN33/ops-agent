@@ -210,7 +210,7 @@ if (import.meta.main) {
     const model = { model: agent.model.modelId };
     agent.metrics.spendReserved.inc(model, 0);
     agent.metrics.spendRefunded.inc(model, 0);
-    for (const end of ["done", "budget", "monthly-cap", "failed"] as const) agent.metrics.turns.inc({ end }, 0);
+    for (const end of ["done", "steps", "budget", "repeated-calls", "failed-calls", "monthly-cap", "failed"] as const) agent.metrics.turns.inc({ end }, 0);
     for (const m of [model, ...(agent.fallback ? [{ model: agent.fallback.model }] : [])]) agent.metrics.refusals.inc(m, 0);
     for (const tool of Object.keys(agent.tools)) agent.metrics.toolCalls.inc({ tool }, 0);
     const m = Bun.serve({ port: config.metricsPort, fetch: metricsHandler(agent.metrics) });

@@ -13,7 +13,7 @@ import type { Fallback } from "../config";
 import { ANSWER_NOW, history, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
 import type { Metrics, TurnEnd } from "../metrics";
 import { handoff } from "../owner/issues";
-import type { Store, Turn } from "../store";
+import type { Store, Turn, TurnCut } from "../store";
 import { turnTools, type ReadTool } from "../tools/contract";
 import { notices } from "../owner/notices";
 
@@ -128,23 +128,27 @@ const dropRefused = (metrics: Metrics): LanguageModelMiddleware => ({
   },
 });
 
-type Attempt = { text: string } | { skipped: "monthly-cap" | "budget" };
+type Skipped = { skipped: "monthly-cap" | "budget" };
 
 // Runs one attempt of a turn. It ends the turn, with its messages, unless the
 // monthly cap refuses it before any step finishes ("monthly-cap") or it
 // throws. Either way the turn stays pending and runs again.
-export async function runTurn(d: AgentDeps, turn: Pick<Turn, "id" | "sessionId" | "text">): Promise<Attempt> {
+export async function runTurn(d: AgentDeps, turn: Pick<Turn, "id" | "sessionId" | "text">): Promise<{ text: string } | Skipped> {
   const started = performance.now();
   const tokens = { input: 0, cacheRead: 0, output: 0 };
   let end: TurnEnd = "failed";
   try {
     const r = await attempt(d, turn, tokens);
-    end = "text" in r ? "done" : r.skipped;
-    return r;
+    if ("skipped" in r) {
+      end = r.skipped;
+      return r;
+    }
+    end = r.end;
+    return { text: r.text };
   } finally {
     const m = d.metrics;
     m.turns.inc({ end });
-    if (end === "done" || end === "budget") {
+    if (end !== "monthly-cap" && end !== "failed") {
       const model = { model: d.model.modelId };
       m.turnSpend.observe(model, d.store.turnSpend(turn.id));
       m.turnSeconds.observe(model, (performance.now() - started) / 1000);
@@ -159,7 +163,7 @@ async function attempt(
   d: AgentDeps,
   turn: Pick<Turn, "id" | "sessionId" | "text">,
   tokens: { input: number; cacheRead: number; output: number },
-): Promise<Attempt> {
+): Promise<{ text: string; end: "done" | TurnCut } | Skipped> {
   const month = d.now().toISOString().slice(0, 7);
   if (d.store.monthSpend(month) >= d.monthlyCapUsd) return { skipped: "monthly-cap" };
 
@@ -176,7 +180,7 @@ async function attempt(
   });
 
   const user: ModelMessage = { role: "user", content: [{ type: "text", text: turn.text }] };
-  const { tools, mustAnswer } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
+  const { tools, mustAnswer, readCut } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
   const handoffOf = (messages: ModelMessage[], answer: string | null, ended: string) => {
@@ -191,6 +195,8 @@ async function attempt(
   let text: string;
   let stopped = STOPPED;
   let refused = false;
+  let end: "done" | TurnCut;
+  let steps: number;
   try {
     // The summary call goes through the same model, so it is charged to the turn.
     const summarize = async (input: string) => {
@@ -227,6 +233,10 @@ async function attempt(
     });
     finished = result.responseMessages;
     messages = [user, ...finished];
+    steps = result.steps.length;
+    // A stop condition ends the loop only when the model asked for more.
+    const stopCut = steps >= MAX_STEPS ? "steps" : "budget";
+    end = readCut() ?? (result.stoppedBy === "stop-condition" ? stopCut : "done");
     // Text beside a tool call is a progress note, not the answer.
     text = result.finishReason === "tool-calls" ? "" : result.text;
     refused = result.finishReason === "content-filter";
@@ -256,6 +266,8 @@ async function attempt(
       stopped = NO_ANSWER;
     }
     if (refused) stopped = REFUSED;
+    // No room was left to ask for the missing answer.
+    else if (!text.trim() && stopped === STOPPED && end === "done") end = "budget";
   } catch (e) {
     // The SDK wraps an error thrown on a retry in a RetryError.
     const over = e instanceof OverBudget ? e : RetryError.isInstance(e) ? e.lastError : null;
@@ -272,12 +284,16 @@ async function attempt(
     d.store.endTurn(turn.id, "budget", messages, STOPPED, messages.length > 0 ? handoffOf(messages, null, STOPPED) : undefined);
     return { skipped: "budget" };
   }
-  if (overBudget(1)) {
-    console.log(JSON.stringify({ msg: "turn stopped at spend cap", sessionId: turn.sessionId, turnSpent: d.store.turnSpend(turn.id) }));
+  let post = text || stopped;
+  if (end !== "done") {
+    const turnSpent = d.store.turnSpend(turn.id);
+    console.log(JSON.stringify({ msg: "turn cut by a limit", sessionId: turn.sessionId, end, steps, turnSpent }));
+    // STOPPED names the limits itself, and a refusal is why its turn has no answer.
+    if (text || stopped === NO_ANSWER) post += `\n\n${notices.turnCut(end, steps, turnSpent)}`;
   }
   const handedOff = handoffOf(messages, text || null, stopped);
-  d.store.endTurn(turn.id, "done", refused ? [refusedTurn(handedOff?.fix !== undefined)] : messages, text || stopped, handedOff);
-  return { text };
+  d.store.endTurn(turn.id, end, refused ? [refusedTurn(handedOff?.fix !== undefined)] : messages, post, handedOff);
+  return { text, end };
 }
 
 // Every markdown file in the operating instructions clone except its README and

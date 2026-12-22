@@ -4,6 +4,7 @@ import type { ModelMessage } from "ai";
 import type { GroupKey } from "./alert";
 import type { Handoff } from "./owner/issues";
 import { notices } from "./owner/notices";
+import type { ReadCut } from "./tools/contract";
 
 export interface Turn {
   id: number;
@@ -13,8 +14,12 @@ export interface Turn {
   nextAt: number;
 }
 
-// How a turn ended. A turn without one is pending.
-export type TurnEnd = "done" | "budget" | "attempts";
+// How a turn ended: on its own, cut by a limit, or dropped after its last
+// attempt. A turn without one is pending.
+export type TurnEnd = "done" | TurnCut | "attempts";
+
+// The limit that cut a turn: its steps, a spend cap, or its reads.
+export type TurnCut = "steps" | "budget" | ReadCut;
 
 export type Reservation = "ok" | "turn-cap" | "monthly-cap";
 

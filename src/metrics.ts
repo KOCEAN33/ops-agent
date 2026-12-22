@@ -3,7 +3,9 @@
 // sets, the model, how a turn ended and the tool name, so no alert group adds
 // series.
 
-export type TurnEnd = "done" | "budget" | "monthly-cap" | "failed";
+import type { TurnCut } from "./store";
+
+export type TurnEnd = "done" | TurnCut | "monthly-cap" | "failed";
 
 type Labels = Record<string, string>;
 
@@ -81,7 +83,7 @@ export class Metrics {
   // Counted for each model that declined, so one call counts twice when its
   // fallback model declines too. The API answers a refusal with a 200.
   readonly refusals = new Counter("ops_agent_refusals_total", "Model calls a safety classifier declined, by the model that declined.");
-  // Observed when a turn ends, done or stopped by its cap. Spend covers every
+  // Observed when a turn ends, done or cut by a limit. Spend covers every
   // attempt of the turn, duration and tokens the attempt that ended it.
   readonly turnSpend = new Histogram("ops_agent_turn_spend_usd", "Spend of one turn in USD.", [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5]);
   readonly turnSeconds = new Histogram("ops_agent_turn_duration_seconds", "Duration of a turn's last attempt.", [5, 10, 20, 30, 60, 120, 300, 600]);

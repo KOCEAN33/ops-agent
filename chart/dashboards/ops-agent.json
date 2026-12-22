@@ -205,7 +205,7 @@
       "type": "stat",
       "id": 4,
       "title": "Turns not done",
-      "description": "Turn attempts stopped by the turn cap, the monthly cap, or a failure.",
+      "description": "Turn attempts cut by a limit, put off by the monthly cap, or failed.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -530,7 +530,7 @@
       "type": "timeseries",
       "id": 10,
       "title": "Turns per hour by end",
-      "description": "done ran to the end, budget hit the turn cap, monthly-cap hit the month's cap, failed threw.",
+      "description": "done ran to the end. steps, budget, repeated-calls and failed-calls were cut by that limit. monthly-cap waits for the next month, failed threw.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

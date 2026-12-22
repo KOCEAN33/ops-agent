@@ -7,6 +7,12 @@ export const MAX_RESULT_CHARS = 30_000;
 
 const TIMEOUT_MS = 20_000;
 
+// Eval turns had at most 3 steps in a row whose reads all failed, and passed.
+const MAX_FAILED_STEPS = 5;
+
+// Why a turn's reads were cut.
+export type ReadCut = "repeated-calls" | "failed-calls";
+
 // A failure the tool understands, with the step the model should take next.
 export class ToolError extends Error {
   constructor(
@@ -85,31 +91,45 @@ function failure(e: unknown, timeoutMs: number): { error: string; next: string }
 // result. The SDK would turn the last two into a result as well, but without a
 // next step. A repeated identical call is not run again, since its result is
 // already above. One repeat can be a slip, so only a second step with one cuts the
-// reads. onCall hears every call, run or not.
+// reads. So do MAX_FAILED_STEPS steps in a row whose reads all fail, whatever
+// their arguments. onCall hears every call, run or not.
 //
 // The loop calls mustAnswer before each step, and true leaves that step no
 // tools. A turn cut before a `records` tool ran gets one step more to call it,
 // with the list of tools unchanged, since a changed list voids the prompt cache.
-export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; mustAnswer: () => boolean } {
+export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; mustAnswer: () => boolean; readCut: () => ReadCut | null } {
   const seen = new Set<string>();
   const recorders = Object.keys(defs).filter((n) => defs[n]!.records);
   let recorded = recorders.length === 0;
   let repeatedInStep = false;
   let stepsWithRepeat = 0;
-  let cut = false;
+  let failedInStep = false;
+  let workedInStep = false;
+  let failedSteps = 0;
+  let cut: ReadCut | null = null;
   const mustAnswer = () => {
     if (cut) return true;
     if (repeatedInStep) stepsWithRepeat++;
-    repeatedInStep = false;
-    cut = stepsWithRepeat >= 2;
-    return cut && recorded;
+    if (workedInStep) failedSteps = 0;
+    else if (failedInStep) failedSteps++;
+    repeatedInStep = failedInStep = workedInStep = false;
+    if (stepsWithRepeat >= 2) cut = "repeated-calls";
+    else if (failedSteps >= MAX_FAILED_STEPS) cut = "failed-calls";
+    return cut !== null && recorded;
   };
   const answerNow = "No more tools run in this turn. Answer with what you have.";
-  // For the repeat that cuts the reads, with one step left to record in.
+  // For the call that cuts the reads, with one step left to record in.
   const recordNow = `No more reads run in this turn. Call ${recorders.join(" and ")} now, then answer.`;
   const tools: ToolSet = {};
   for (const [name, t] of Object.entries(defs)) {
     const timeoutMs = t.timeoutMs ?? TIMEOUT_MS;
+    const failed = (f: { error: string; next: string }) => {
+      if (t.records) return wrap(f);
+      failedInStep = true;
+      if (failedSteps < MAX_FAILED_STEPS - 1) return wrap(f);
+      // The step's other calls may still run, and one that works lifts the cut.
+      return wrap({ ...f, next: `Unless another read of this step works: ${recorded ? answerNow : recordNow}` });
+    };
     tools[name] = tool({
       description: t.description,
       strict: t.strict,
@@ -123,14 +143,14 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
           repeatedInStep = true;
           return wrap({
             error: "This exact call already ran in this turn. Its result is above.",
-            next: stepsWithRepeat === 0 ? "Use that result, try a different read, or answer." : cut || recorded ? answerNow : recordNow,
+            next: cut ? answerNow : stepsWithRepeat === 0 ? "Use that result, try a different read, or answer." : recorded ? answerNow : recordNow,
           });
         }
-        if (cut && !t.records) return wrap({ error: "The reads of this turn are cut after repeated calls.", next: answerNow });
+        if (cut && !t.records) return wrap({ error: "The reads of this turn are cut after repeated or failed calls.", next: answerNow });
         seen.add(key);
         const input = t.input.safeParse(raw);
         if (!input.success) {
-          return wrap({ error: `bad argument: ${z.prettifyError(input.error)}`, next: "Call again with arguments that match the tool's schema." });
+          return failed({ error: `bad argument: ${z.prettifyError(input.error)}`, next: "Call again with arguments that match the tool's schema." });
         }
         const signal = AbortSignal.timeout(timeoutMs);
         // The race holds the limit even for a tool that ignores the signal.
@@ -138,12 +158,13 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
         try {
           const output = wrap(await Promise.race([t.run(input.data, signal), expired]));
           if (t.records) recorded = true;
+          else workedInStep = true;
           return output;
         } catch (e) {
-          return wrap(failure(e, timeoutMs));
+          return failed(failure(e, timeoutMs));
         }
       },
     });
   }
-  return { tools, mustAnswer };
+  return { tools, mustAnswer, readCut: () => cut };
 }

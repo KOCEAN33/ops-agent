@@ -1,4 +1,8 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { z } from "zod";
@@ -69,6 +73,14 @@ function turn(d: AgentDeps, text: string) {
     text,
   );
   return { id: turnId!, sessionId, text };
+}
+
+// The turn is counted as cut by the limit, and its post says so after the answer.
+function expectCut(d: AgentDeps, end: string, answer: string) {
+  expect(d.metrics.text()).toContain(`ops_agent_turns_total{end="${end}"} 1`);
+  const post = d.store.nextPost()!.text;
+  expect(post.startsWith(`${answer}\n\n`)).toBe(true);
+  expect(post).toContain("멈췄습니다");
 }
 
 // The data inside a wrapped tool result.
@@ -178,6 +190,7 @@ test("a second repeated call makes the model answer", async () => {
 
   expect(m.doGenerateCalls[2]!.toolChoice?.type).not.toBe("none");
   expect(m.doGenerateCalls[3]!.toolChoice).toEqual({ type: "none" });
+  expectCut(d, "repeated-calls", "answered");
 });
 
 test("the next turn offers the same tools again after a turn was made to answer", async () => {
@@ -229,6 +242,26 @@ test("a turn cut by its step limit is asked for an answer", async () => {
   const d = deps(m, { probe: probe(async () => "ok") });
   expect(await runTurn(d, turn(d, "alert"))).toEqual({ text: "answered" });
   expect(m.doGenerateCalls.at(-1)!.toolChoice).toEqual({ type: "none" });
+  expectCut(d, "steps", "answered");
+  expect(d.store.nextPost()!.text).toContain("25단계");
+  // The issue's cause is the answer alone.
+  expect(d.store.nextIssueWrite()?.handoff.cause).toBe("answered");
+});
+
+test("a turn whose last allowed step is its answer was not cut", async () => {
+  const m = scripted([...Array.from({ length: 24 }, (_, i) => ({ call: { name: `n${i}` } })), { text: "answered" }]);
+  const d = deps(m, { probe: probe(async () => "ok") });
+  await runTurn(d, turn(d, "alert"));
+  expect(d.store.nextPost()?.text).toBe("answered");
+  expect(d.metrics.text()).toContain('ops_agent_turns_total{end="done"} 1');
+});
+
+test("how a limit cut the turn is stored with it", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "ops-agent-")), "db.sqlite");
+  const m = scripted([{ call: { name: "a" } }, { call: { name: "a" } }, { call: { name: "a" } }, { text: "answered" }]);
+  const d = deps(m, { probe: probe(async () => "ok") }, { store: new Store(file) });
+  await runTurn(d, turn(d, "alert"));
+  expect(new Database(file).query("SELECT ended FROM turns").all()).toEqual([{ ended: "repeated-calls" }]);
 });
 
 test("a turn whose answer stays empty says so, not that a limit stopped it", async () => {
@@ -314,7 +347,23 @@ test("a turn cut by its cap still answers, and not with the text beside its last
 
   expect(costly.doGenerateCalls).toHaveLength(2);
   expect(costly.doGenerateCalls[1]!.toolChoice).toEqual({ type: "none" });
-  expect(d.store.nextPost()?.text).toBe("answered");
+  expectCut(d, "budget", "answered");
+});
+
+test("a turn with no answer and no room to ask for one was cut by its cap", async () => {
+  // As above, after one call of 0.2 USD a second does not fit under 0.45 USD.
+  const m = new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: "text", text: "" }],
+      finishReason: { unified: "stop", raw: "end_turn" },
+      usage: { ...zero, outputTokens: { total: 13_334, text: 13_334, reasoning: 0 } },
+      warnings: [],
+    }),
+  });
+  const d = deps(m, {}, { turnCapUsd: 0.45 });
+  await runTurn(d, turn(d, "alert"));
+  expect(m.doGenerateCalls).toHaveLength(1);
+  expect(d.metrics.text()).toContain('ops_agent_turns_total{end="budget"} 1');
 });
 
 type Call = { tool: string; input: Record<string, unknown> };
@@ -382,4 +431,59 @@ test("a turn that keeps reading after the cut gets one step, not more", async ()
   const d = deps(m, { probe: probe(async () => "ok"), ...issueSummaryTool(["example-hosts"]) });
   await runTurn(d, turn(d, "alert"));
   expect(choices(m)[4]).toBe("none");
+});
+
+// Fails for every name but those that start with "ok".
+const flaky = () =>
+  probe(async ({ name }) => {
+    if (!name.startsWith("ok")) throw new ToolError(`no ${name}`, "Try another name.");
+    return "ok";
+  });
+
+test("five steps in a row whose reads all fail make the model answer", async () => {
+  // A bad argument is a failure too.
+  const m = parallel([[read("a")], [read("b"), read("c")], [{ tool: "probe", input: { nme: "d" } }], [read("e")], [read("f")]]);
+  const d = deps(m, { probe: flaky() });
+  await runTurn(d, turn(d, "alert"));
+
+  expect(choices(m).slice(0, 5)).not.toContain("none");
+  expect(choices(m)[5]).toBe("none");
+  expectCut(d, "failed-calls", "done");
+});
+
+test("a read that works starts the count of failed steps again", async () => {
+  const fails = (from: number) => Array.from({ length: 4 }, (_, i) => [read(`n${from + i}`)]);
+  const m = parallel([...fails(0), [read("x"), read("ok")], ...fails(4)]);
+  const d = deps(m, { probe: flaky() });
+  await runTurn(d, turn(d, "alert"));
+  expect(choices(m)).toHaveLength(10);
+  expect(choices(m)).not.toContain("none");
+});
+
+test("a turn cut by failed reads can still record its summary", async () => {
+  const m = parallel([[read("a")], [read("b")], [read("c")], [read("d")], [read("e")], [read("ok"), record]]);
+  const d = deps(m, { probe: flaky(), ...issueSummaryTool(["example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+
+  const results = toolResults(m.doGenerateCalls[6]!.prompt);
+  expect(data(results[3]!).next).not.toContain("issue_summary");
+  expect(data(results[4]!).next).toContain("issue_summary");
+  expect(data(results[5]!).error).toBeString();
+  expect(d.store.nextIssueWrite()?.handoff.cause).toBe("the cause");
+  expect(choices(m)[5]).not.toBe("none");
+  expect(choices(m)[6]).toBe("none");
+});
+
+test("a repeat after failed reads cut the turn points to no further read", async () => {
+  const m = parallel([[read("a")], [read("b")], [read("c")], [read("d")], [read("e")], [read("a")]]);
+  const d = deps(m, { probe: flaky(), ...issueSummaryTool(["example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+  expect(data(toolResults(m.doGenerateCalls[6]!.prompt).at(-1)!).next).toStartWith("No more tools run");
+});
+
+test("recording the summary does not count as a read that worked", async () => {
+  const m = parallel([[read("a")], [read("b")], [read("c")], [read("d"), record], [read("e")]]);
+  const d = deps(m, { probe: flaky(), ...issueSummaryTool(["example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+  expect(choices(m)[5]).toBe("none");
 });

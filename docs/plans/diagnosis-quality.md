@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: look for the real alert of 9, then do the open code gaps of 12, which depend on nothing. 8 has a run open that needs the owner.
+Order: look for the real alert of 9, then the tool descriptions of 12, whose eval run needs the owner. 8 has a run open that needs the owner too.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -38,5 +38,5 @@ Every change here is deployed with v0.12.0, live since 2026-12-22 18:06 UTC, and
 
 ### 12. Close the standards gaps
 
-- The tool, loop and model-provider pages of the owner's standards are audited. Open from them, beyond the steps above: a turn cut by a limit is stored as `done` and its post does not say so, failed calls are capped only when identical, and tool descriptions leave out their limits and when not to use them. The first two need only tests. A changed description changes the prompt, so an eval run follows it.
+- The tool, loop and model-provider pages of the owner's standards are audited. Open from them, beyond the steps above: tool descriptions leave out their limits and when not to use them. A changed description changes the prompt, so an eval run follows it.
 - About 30 other pages are not audited, at roughly 100,000 tokens a page.
