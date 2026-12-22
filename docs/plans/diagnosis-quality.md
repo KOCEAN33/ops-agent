@@ -4,23 +4,14 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 3, 4 and 10, then 8, which measures every change since its baseline. 9 waits for a real alert, and 12 depends on nothing.
+Order: 10, then 8, which measures every change since its baseline. 9 waits for a real alert, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
 Stops, each a question for the owner:
 
 - Every eval run and the rest of the standards audit cost money or tokens.
-
-## Tracing the cause
-
-### 3. Read a file at a commit
-
-`gitops_commit` names the changed files and not what changed, so a turn that suspects a commit cannot confirm it. Let a read take a commit sha and return the whole file through `redactSecrets`, so before and after can be compared. A diff stays out for the reason in `docs/design/shape.md`, Tools: a hunk can carry a Secret's values without the `kind` line the redaction needs.
-
-### 4. State how to investigate
-
-`BASE_INSTRUCTIONS` in `src/agent/turn.ts` gives the role and the outputs and no method. Ask for rival causes, the read that would tell them apart, what changed just before the start, and a confidence with what was not checked. Check the private instructions repository first, so no rule lives in both, and ask the owner to extend its rule on the issue's language to the fix, which it does not name.
+- The private instructions' Korean rule names the issue's symptom and cause but not the fix. Extending it to the fix is an edit of that repository.
 
 ## Upkeep and cost
 
@@ -36,7 +27,16 @@ The hand-off changes and prompt caching are deployed, and no real turn has run w
 
 ### 10. Handle a refusal
 
-A safety refusal arrives as HTTP 200 with finish reason `content-filter`, and today it looks like a turn without an answer. Set the server-side fallback, count refusals as a metric, and log the SDK's warnings and the model that served the call. Check first how a fallback reports its usage, since spend that escapes the caps is a defect.
+A safety refusal arrives as HTTP 200 with finish reason `content-filter`, and today it looks like a turn without an answer. Set the server-side fallback, count refusals as a metric, and log the SDK's warnings and the model that served the call.
+
+- Name the fallback model, never `"default"`, whose routing Anthropic can change to a model without a known price. Claude Sonnet 5.6 permits `claude-sonnet-5-5` and `claude-sonnet-5`. For the category an ops agent is likeliest to hit, `cyber`, Anthropic's own routing goes to `claude-sonnet-5`: 2 USD input, 10 output, 0.20 cache read and 2.50 cache write per million tokens.
+- Spend escapes the caps without a change to `src/agent/spend.ts`. Each attempt is billed at its own model's price, and once a fallback served the call the SDK's `usage` holds the fallback's attempt alone. Sum every entry of `providerMetadata.anthropic.iterations`, each at its model's price, and keep the whole reservation for a model without a price. An entry leaves out its cache counts when they are zero.
+- Reserve the worst case of both attempts, and refuse a start whose fallback has no price.
+- A declined attempt reports its tokens whether or not it is billed, so charging all of them errs high.
+- The SDK sends a fallback list with the `server-side-fallback-2026-06-01` beta, which answers 400 when the fallback model lacks the request's thinking or effort setting. Set both on the list's entry. The API checks the list before the first attempt, so any call shows whether it accepts the request.
+- A refused step's text is partial: drop it and the message holding it, skip the call that asks again for an answer, and tell the owner the model refused. A `fallback` block stays in the stored messages where it stood, and the check for a last step of thinking alone must count it as holding no answer.
+
+Sources: https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing, and `requests` and `responses` beside it.
 
 ### 12. Close the standards gaps
 
