@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: look for the real alert of 9, then run the eval of 8 on the tool descriptions, which needs the owner.
+Order: look for the real alert of 9, then take the result of 8 to the owner, who decides whether it meets the done line.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -25,12 +25,11 @@ Each run is 3 trials of the same 8 cases on `claude-sonnet-5-6`, in the evals re
 | 6dd8c5e, the baseline | 22 of 24 | 12.02 | `2026-12-22T145916.542Z.json` |
 | f266263 | 22 of 24 | 6.09 | `2026-12-22T163502.669Z.json` |
 | e3a8432 | 21 of 23 | 6.07 | `2026-12-22T172716.167Z.json` |
+| aeb21bd | 21 of 24 | 5.69 | `2026-12-22T183309.771Z.json` |
 
-The last run's cap of 12 left no room for its last trial, the third of a case that passed all 8 times it ran. All 23 of its issues hold a fix with an alternative. No turn of it had its reads cut, so the step that lets a cut turn record its summary is covered by tests alone. A run needs a cap of 14.
+The run at e3a8432 had a cap of 12, which left no room for its last trial, so a run needs a cap of 14. The run at aeb21bd covers the changed tool descriptions and is one pass under the baseline, a gap of one trial that 24 trials cannot tell from chance. All its issues hold a fix with an alternative, and no limit cut a turn of it, so tests alone cover the cut turns.
 
-One case fails most, 5 of its 9 trials: its issue leaves open why the killed process grew, or recommends a higher limit.
-
-Open: the tool descriptions state their limits and when not to use them, and no run covers them. Run the 8 cases before they are pushed, and compare with the table.
+One case fails most, 7 of its 12 trials: its issue leaves open why the killed process grew, or recommends a higher limit. The third failure at aeb21bd is the first of its case in the 12 trials of these runs: the issue names the retry loop but not why the program keeps retrying.
 
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
 
