@@ -5,6 +5,7 @@ import { z } from "zod";
 import { MAX_OUTPUT_TOKENS } from "../src/agent/spend";
 import { runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
+import { issueSummaryTool } from "../src/owner/issues";
 import { Store } from "../src/store";
 import { MAX_RESULT_CHARS, readTool, ToolError, type ReadTool } from "../src/tools/contract";
 
@@ -314,4 +315,71 @@ test("a turn cut by its cap still answers, and not with the text beside its last
   expect(costly.doGenerateCalls).toHaveLength(2);
   expect(costly.doGenerateCalls[1]!.toolChoice).toEqual({ type: "none" });
   expect(d.store.nextPost()?.text).toBe("answered");
+});
+
+type Call = { tool: string; input: Record<string, unknown> };
+
+// A model that makes each step's calls together and answers "done" after them.
+function parallel(steps: Call[][]) {
+  let n = 0;
+  return new MockLanguageModelV4({
+    doGenerate: async () => {
+      const calls = steps[n++];
+      if (!calls) return { content: [{ type: "text", text: "done" }], finishReason: { unified: "stop", raw: "end_turn" }, usage: zero, warnings: [] };
+      return {
+        content: calls.map((c, i) => ({ type: "tool-call" as const, toolCallId: `call-${n}-${i}`, toolName: c.tool, input: JSON.stringify(c.input) })),
+        finishReason: { unified: "tool-calls", raw: "tool_use" },
+        usage: zero,
+        warnings: [],
+      };
+    },
+  });
+}
+
+const read = (name: string): Call => ({ tool: "probe", input: { name } });
+const record: Call = {
+  tool: "issue_summary",
+  input: { title: "t", symptom: "s", cause: "the cause", fix: { recommended: "r", alternatives: ["a"], confirm: "c" }, repo: "example-hosts" },
+};
+const choices = (m: MockLanguageModelV4) => m.doGenerateCalls.map((c) => c.toolChoice?.type);
+
+test("repeats in one step count once, since the model has read no error between them", async () => {
+  const m = parallel([[read("a"), read("b")], [read("a"), read("b")], [read("c")]]);
+  let runs = 0;
+  const d = deps(m, { probe: probe(async () => ++runs) });
+  await runTurn(d, turn(d, "alert"));
+  expect(runs).toBe(3);
+  expect(choices(m)).not.toContain("none");
+});
+
+test("a turn whose reads are cut can still record its summary, and reads nothing more", async () => {
+  const m = parallel([[read("a")], [read("a")], [read("a")], [read("b"), record]]);
+  const names: string[] = [];
+  const d = deps(m, { probe: probe(async ({ name }) => names.push(name)), ...issueSummaryTool(["example-apps", "example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+
+  expect(names).toEqual(["a"]);
+  // The repeat that cuts the reads names the summary. A read in the last step
+  // with tools does not, since the next step could not make that call.
+  const [, , cutting, refusedRead] = toolResults(m.doGenerateCalls[4]!.prompt);
+  expect(data(cutting!).next).toContain("issue_summary");
+  expect(data(refusedRead!).next).not.toContain("issue_summary");
+  expect(d.store.nextIssueWrite()?.handoff).toMatchObject({ cause: "the cause", fix: { recommended: "r" }, repo: "example-hosts" });
+  // The step after the cut keeps its tools, and the one after that answers.
+  expect(choices(m)[3]).not.toBe("none");
+  expect(choices(m)[4]).toBe("none");
+});
+
+test("a turn that recorded its summary before the cut answers at once", async () => {
+  const m = parallel([[read("a"), record], [read("a")], [read("a")]]);
+  const d = deps(m, { probe: probe(async () => "ok"), ...issueSummaryTool(["example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+  expect(choices(m)[3]).toBe("none");
+});
+
+test("a turn that keeps reading after the cut gets one step, not more", async () => {
+  const m = parallel([[read("a")], [read("a")], [read("a")], [read("b")]]);
+  const d = deps(m, { probe: probe(async () => "ok"), ...issueSummaryTool(["example-hosts"]) });
+  await runTurn(d, turn(d, "alert"));
+  expect(choices(m)[4]).toBe("none");
 });

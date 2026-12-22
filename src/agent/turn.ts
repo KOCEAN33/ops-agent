@@ -77,9 +77,13 @@ const REFUSED = notices.refused;
 // classifier declined is usually declined again, which would mute the session:
 // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
 // The tools only read, so leaving out their calls hides no change to the cluster.
-const REFUSED_TURN: ModelMessage = {
-  role: "user",
-  content: [{ type: "text", text: "A turn of this session was declined by a safety classifier, so its messages are left out here." }],
+// The issue can still hold that turn's summary, which the next one replaces.
+const refusedTurn = (summarized: boolean): ModelMessage => {
+  const kept = " It recorded an issue summary first, which the issue holds. Read its cause with the sessions tool before you call issue_summary again, and carry forward what still holds.";
+  return {
+    role: "user",
+    content: [{ type: "text", text: `A turn of this session was declined by a safety classifier, so its messages are left out here.${summarized ? kept : ""}` }],
+  };
 };
 
 // Where the session's issue is, for the model's report. The issue is written
@@ -172,7 +176,7 @@ async function attempt(
   });
 
   const user: ModelMessage = { role: "user", content: [{ type: "text", text: turn.text }] };
-  const { tools, repeated } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
+  const { tools, mustAnswer } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
   const handoffOf = (messages: ModelMessage[], answer: string | null, ended: string) => {
@@ -218,7 +222,7 @@ async function attempt(
       stopWhen: [isStepCount(MAX_STEPS), () => overBudget(2)],
       prepareStep: ({ responseMessages }) => {
         finished = responseMessages;
-        return repeated() ? { toolChoice: "none" } : undefined;
+        return mustAnswer() ? { toolChoice: "none" } : undefined;
       },
     });
     finished = result.responseMessages;
@@ -271,7 +275,8 @@ async function attempt(
   if (overBudget(1)) {
     console.log(JSON.stringify({ msg: "turn stopped at spend cap", sessionId: turn.sessionId, turnSpent: d.store.turnSpend(turn.id) }));
   }
-  d.store.endTurn(turn.id, "done", refused ? [REFUSED_TURN] : messages, text || stopped, handoffOf(messages, text || null, stopped));
+  const handedOff = handoffOf(messages, text || null, stopped);
+  d.store.endTurn(turn.id, "done", refused ? [refusedTurn(handedOff?.fix !== undefined)] : messages, text || stopped, handedOff);
   return { text };
 }
 

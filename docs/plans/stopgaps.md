@@ -8,7 +8,7 @@ Give the deployed agent its stopgaps, per `docs/design/chosen.md` Stopgap autono
 
 ## 1. Stopgap tools
 
-A turn a safety classifier refused is stored as a fixed note without its messages (`REFUSED_TURN` in `src/agent/turn.ts`), which holds only while every tool reads. Once a stopgap can run, that note names each one the turn took, from the Write record.
+A turn a safety classifier refused is stored as a fixed note without its messages (`refusedTurn` in `src/agent/turn.ts`), which holds only while every tool reads. Once a stopgap can run, that note names each one the turn took, from the Write record.
 
 Build the tools with the Write record in `docs/design/shape.md`, their RBAC and their admission policy. The RoleBinding per allowlisted namespace ships with the tools and the policy, never before, since its verbs reach past the stopgaps until the policy holds them. The chart builds it from `stoppable.namespaces`.
 

@@ -26,6 +26,9 @@ export interface ReadTool<S extends z.ZodType = z.ZodType> {
   // Has the API hold the model's input to the schema. The API compiles each
   // strict schema and accepts a subset of JSON Schema.
   strict?: boolean;
+  // Records the turn's result instead of reading, so it still runs once
+  // repeated calls have cut the reads.
+  records?: boolean;
 }
 
 // Infers a ReadTool's input type from its schema. The cast is sound because
@@ -81,11 +84,29 @@ function failure(e: unknown, timeoutMs: number): { error: string; next: string }
 // time limit on each call, and a timeout, failure or bad argument returned as a
 // result. The SDK would turn the last two into a result as well, but without a
 // next step. A repeated identical call is not run again, since its result is
-// already above. One repeat can be a slip, so only a second one makes `repeated`
-// tell the loop to make the model answer. onCall hears every call, run or not.
-export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; repeated: () => boolean } {
+// already above. One repeat can be a slip, so only a second step with one cuts the
+// reads. onCall hears every call, run or not.
+//
+// The loop calls mustAnswer before each step, and true leaves that step no
+// tools. A turn cut before a `records` tool ran gets one step more to call it,
+// with the list of tools unchanged, since a changed list voids the prompt cache.
+export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; mustAnswer: () => boolean } {
   const seen = new Set<string>();
-  let repeats = 0;
+  const recorders = Object.keys(defs).filter((n) => defs[n]!.records);
+  let recorded = recorders.length === 0;
+  let repeatedInStep = false;
+  let stepsWithRepeat = 0;
+  let cut = false;
+  const mustAnswer = () => {
+    if (cut) return true;
+    if (repeatedInStep) stepsWithRepeat++;
+    repeatedInStep = false;
+    cut = stepsWithRepeat >= 2;
+    return cut && recorded;
+  };
+  const answerNow = "No more tools run in this turn. Answer with what you have.";
+  // For the repeat that cuts the reads, with one step left to record in.
+  const recordNow = `No more reads run in this turn. Call ${recorders.join(" and ")} now, then answer.`;
   const tools: ToolSet = {};
   for (const [name, t] of Object.entries(defs)) {
     const timeoutMs = t.timeoutMs ?? TIMEOUT_MS;
@@ -99,9 +120,13 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
         onCall(name);
         const key = JSON.stringify([name, raw]);
         if (seen.has(key)) {
-          repeats++;
-          return wrap({ error: "This exact call already ran in this turn. Its result is above.", next: "Use that result, try a different read, or answer." });
+          repeatedInStep = true;
+          return wrap({
+            error: "This exact call already ran in this turn. Its result is above.",
+            next: stepsWithRepeat === 0 ? "Use that result, try a different read, or answer." : cut || recorded ? answerNow : recordNow,
+          });
         }
+        if (cut && !t.records) return wrap({ error: "The reads of this turn are cut after repeated calls.", next: answerNow });
         seen.add(key);
         const input = t.input.safeParse(raw);
         if (!input.success) {
@@ -111,12 +136,14 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
         // The race holds the limit even for a tool that ignores the signal.
         const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
         try {
-          return wrap(await Promise.race([t.run(input.data, signal), expired]));
+          const output = wrap(await Promise.race([t.run(input.data, signal), expired]));
+          if (t.records) recorded = true;
+          return output;
         } catch (e) {
           return wrap(failure(e, timeoutMs));
         }
       },
     });
   }
-  return { tools, repeated: () => repeats >= 2 };
+  return { tools, mustAnswer };
 }

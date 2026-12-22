@@ -55,6 +55,7 @@ export function issueSummaryTool(names: string[]): Record<string, ReadTool> {
         }),
       }),
       strict: true,
+      records: true,
       run: async () => ({ recorded: true }),
     }),
   };

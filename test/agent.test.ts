@@ -506,6 +506,8 @@ test("the turn after a refused one sends nothing the classifier declined, and th
   expect(messages).toContain("second alert");
   expect(messages).not.toContain("declined text");
   expect(messages).not.toContain("found before the refusal");
+  // The next summary replaces the issue's body, so the model hears it holds one.
+  expect(messages).toContain("recorded an issue summary");
 });
 
 test("a refused request for the missing answer is reported as refused", async () => {
