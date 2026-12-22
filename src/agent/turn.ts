@@ -177,9 +177,9 @@ async function attempt(
   // at least the last one's. Stopping here keeps the turn's messages without
   // a refused call. A call can still be refused when another session spends
   // the month in between, or a large tool result grows the next prompt.
-  const overBudget = () =>
-    d.store.turnSpend(turn.id) + lastWorst > d.turnCapUsd ||
-    d.store.monthSpend(month) + lastWorst > d.monthlyCapUsd;
+  const overBudget = (calls: number) =>
+    d.store.turnSpend(turn.id) + calls * lastWorst > d.turnCapUsd ||
+    d.store.monthSpend(month) + calls * lastWorst > d.monthlyCapUsd;
   const { tools, repeated } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
@@ -220,7 +220,8 @@ async function attempt(
       tools,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       timeout: { stepMs: d.stepTimeoutMs },
-      stopWhen: [isStepCount(MAX_STEPS), overBudget],
+      // Stops with room for one call beyond the next, which is the answer.
+      stopWhen: [isStepCount(MAX_STEPS), () => overBudget(2)],
       prepareStep: ({ responseMessages }) => {
         finished = responseMessages;
         return repeated() ? { toolChoice: "none" } : undefined;
@@ -228,11 +229,12 @@ async function attempt(
     });
     finished = result.responseMessages;
     messages = [user, ...finished];
-    text = result.text;
-    // The loop ends without text when the step limit cuts it after a tool call,
-    // or when the model's last step holds only thinking. One call without tools
-    // asks for the answer the owner would otherwise never get.
-    if (!text.trim() && !overBudget()) {
+    // Text beside a tool call is a progress note, not the answer.
+    text = result.finishReason === "tool-calls" ? "" : result.text;
+    // The loop ends without an answer when the step limit or a cap cuts it
+    // after a tool call, or when the model's last step holds only thinking. One
+    // call without tools asks for the answer the owner would otherwise never get.
+    if (!text.trim() && !overBudget(1)) {
       console.log(JSON.stringify({ msg: "turn ended without an answer", sessionId: turn.sessionId, finishReason: result.finishReason, steps: result.steps.length }));
       // A last step of thinking alone has nothing to show, and an assistant
       // message with no text or tool call is not worth the risk of a refusal.
@@ -268,7 +270,7 @@ async function attempt(
     d.store.endTurn(turn.id, "budget", messages, STOPPED, messages.length > 0 ? handoffOf(messages, null, STOPPED) : undefined);
     return { skipped: "budget" };
   }
-  if (overBudget()) {
+  if (overBudget(1)) {
     console.log(JSON.stringify({ msg: "turn stopped at spend cap", sessionId: turn.sessionId, turnSpent: d.store.turnSpend(turn.id) }));
   }
   d.store.endTurn(turn.id, "done", messages, text || stopped, handoffOf(messages, text || null, stopped));

@@ -290,3 +290,26 @@ test("a turn stops before a step whose worst case would pass the turn cap, keepi
   await runTurn(deps(m, d.tools, { store: d.store }), turn(d, "second"));
   expect(toolResults(m.doGenerateCalls.at(-1)!.prompt)).toHaveLength(1);
 });
+
+test("a turn cut by its cap still answers, and not with the text beside its last tool call", async () => {
+  // As above, one call costs 0.2 USD and reserves about 0.255. Under a 0.6 USD
+  // cap a second call fits and a third does not, so the second is the answer.
+  const m = scripted([{ call: { name: "a" } }, { text: "answered" }]);
+  const costly = new MockLanguageModelV4({
+    doGenerate: async (o) => {
+      const r = await m.doGenerate(o);
+      const first = costly.doGenerateCalls.length === 1;
+      return {
+        ...r,
+        content: first ? [{ type: "text", text: "checking the logs" }, ...r.content] : r.content,
+        usage: { ...zero, outputTokens: { total: 13_334, text: 13_334, reasoning: 0 } },
+      };
+    },
+  });
+  const d = deps(costly, { probe: probe(async () => "ok") }, { turnCapUsd: 0.6 });
+  expect(await runTurn(d, turn(d, "alert"))).toEqual({ text: "answered" });
+
+  expect(costly.doGenerateCalls).toHaveLength(2);
+  expect(costly.doGenerateCalls[1]!.toolChoice).toEqual({ type: "none" });
+  expect(d.store.nextPost()?.text).toBe("answered");
+});
