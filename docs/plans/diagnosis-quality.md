@@ -4,15 +4,15 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: look for the real alert of 9, then take the result of 8 to the owner, who decides whether it meets the done line.
+Order: only the real alert of 9 is left. The owner deployed on the last run of 8, which stands as meeting its half of the done line (owner 91c9a1d1 2026-12-23 04:16).
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
 Stops, each a question for the owner:
 
 - Every eval run and the rest of the standards audit cost money or tokens.
-- A push to main deploys to production, and each one needs the owner's yes. The approved pushes are used, the last for v0.12.0 (owner b02488bd 2026-12-23 03:02).
-- Three proposals wait for the owner's answer: extend the private instructions' Korean rule from the issue's symptom and cause to the fix; switch this clone's `origin` to SSH, a git config write; name `src/agent/spend.ts` for the spend middleware in `CLAUDE.md`.
+- A push to main deploys to production, and each one needs the owner's yes. The approved pushes are used, the last for v0.13.0 (owner 91c9a1d1 2026-12-23 04:16).
+- Two proposals wait for the owner's answer: extend the private instructions' Korean rule from the issue's symptom and cause to the fix, and name `src/agent/spend.ts` for the spend middleware in `CLAUDE.md`.
 
 ## Upkeep and cost
 
@@ -29,13 +29,13 @@ Each run is 3 trials of the same 8 cases on `claude-sonnet-5-6`, in the evals re
 
 The run at e3a8432 had a cap of 12, which left no room for its last trial, so a run needs a cap of 14. The run at aeb21bd covers the changed tool descriptions and is one pass under the baseline, a gap of one trial that 24 trials cannot tell from chance. All its issues hold a fix with an alternative, and no limit cut a turn of it, so tests alone cover the cut turns.
 
-One case fails most, 7 of its 12 trials: its issue leaves open why the killed process grew, or recommends a higher limit. The third failure at aeb21bd is the first of its case in the 12 trials of these runs: the issue names the retry loop but not why the program keeps retrying.
+One case fails most, 7 of its 12 trials: its issue leaves open why the killed process grew, or recommends a higher limit. `docs/plans/memory-kill-evidence.md` takes it up. The third failure at aeb21bd is the first of its case in the 12 trials of these runs: the issue names the retry loop but not why the program keeps retrying.
 
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
 
 ### 9. Confirm on a real alert
 
-Every change here is deployed with v0.12.0, live since 2026-12-22 18:06 UTC, and no real turn has run on it. Look for one with `gh issue list --author app/kocean-ops-agent --search 'updated:>2026-12-22T18:06:00Z'` on each repository of `gitopsRepos` in homelab-workloads `ops-agent/envs/prod.yaml`. On the first, check that the issue shows the fix section with an alternative on the repository its cause names, and that `ops_agent_turn_cache_read_tokens` of a multi-step turn is above zero. Expect cache hits within a turn, not between turns, since the system prompt ends with the issue's state.
+Every change here is deployed with v0.13.0, live since 2026-12-22 19:20 UTC, and no issue came from a turn since v0.12.0 at 18:06 UTC. Look for one with `gh issue list --author app/kocean-ops-agent --search 'updated:>2026-12-22T19:20:00Z'` on each repository of `gitopsRepos` in homelab-workloads `ops-agent/envs/prod.yaml`. On the first, check that the issue shows the fix section with an alternative on the repository its cause names, and that `ops_agent_turn_cache_read_tokens` of a multi-step turn is above zero. Expect cache hits within a turn, not between turns, since the system prompt ends with the issue's state.
 
 ### 12. Close the standards gaps
 
