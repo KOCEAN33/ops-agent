@@ -43,9 +43,9 @@ A session that never calls `issue_repository` files on the default repository, a
 
 `eval/run.ts` replays the 8 closed issues that record their fix and grades the cause, the repository and the fix (`docs/guides/evals.md`). Two of the 8 come from one incident. The `--record` pass is done and its grades are checked by hand: 6 of 8 passed for 3.91 USD, and one of the two failures came from an expected cause the first turn could not know, since corrected. That pass is not the baseline, since it grew the recordings as it went. The baseline is still to run: 3 trials of each case without `--record`, before any change to a prompt, tool or model. Runs use the API key in the `.env` for local runs, never the production key.
 
-### 9. Cache the prompt
+### 9. Confirm the prompt cache
 
-89% of spend over the last 9 turns on Claude Sonnet 5.5 was input, resent at full price on each step. Add `cacheControl` to `MODEL_OPTIONS`. The system prompt ends with the issue's state, which changes between turns, so expect hits within a turn. The spend math already prices cache reads and 5-minute writes. Confirm with the cache-read tokens of a real turn, which no metric shows yet.
+Each call sets `cacheControl` (`MODEL_OPTIONS` in `src/agent/turn.ts`), which no real turn has run with. Once it is deployed, confirm that `ops_agent_turn_cache_read_tokens` of a real multi-step turn is above zero, then run the `coding-review` pass over the caching commit. Expect hits within a turn, not between turns, since the system prompt ends with the issue's state. Before it, 89% of spend over 9 turns was input, resent at full price on each step.
 
 ### 10. Handle a refusal
 

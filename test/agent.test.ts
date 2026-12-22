@@ -310,7 +310,7 @@ test("the system prompt ends with where the session's issue is", async () => {
   expect(system(2)).toEndWith("This alert group's issue is example-platform#13. It stays on that repository, whatever issue_repository records.");
 });
 
-test("a request to Claude Sonnet 5.6 sets its effort and drops thinking whose history changed", async () => {
+test("a request to Claude Sonnet 5.6 sets its effort, asks for caching and drops thinking whose history changed", async () => {
   const sent: { headers: Headers; body: any }[] = [];
   const provider = createAnthropic({
     apiKey: "test",
@@ -337,4 +337,6 @@ test("a request to Claude Sonnet 5.6 sets its effort and drops thinking whose hi
   expect(sent[0]!.body.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   expect(sent[0]!.headers.get("anthropic-beta")).toContain("thinking-binding-controls-2026-08-01");
   expect(sent[0]!.body.output_config).toEqual({ effort: "high" });
+  // https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching
+  expect(sent[0]!.body.cache_control).toEqual({ type: "ephemeral" });
 });

@@ -86,6 +86,15 @@ test("a done turn's counters net to its reported cost, and it observes its spend
   expect(sample(t, 'ops_agent_turn_duration_seconds_count{model="example-model"}')).toBe(1);
 });
 
+test("a turn observes the input tokens its calls read from the prompt cache", async () => {
+  const cached = { inputTokens: { total: 1_000, noCache: 100, cacheRead: 800, cacheWrite: 100 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+  const d = deps(model(cached));
+  await runTurn(d, turn(d));
+
+  // Two calls of 800 each.
+  expect(sample(d.metrics.text(), 'ops_agent_turn_cache_read_tokens_sum{model="example-model"}')).toBe(1_600);
+});
+
 test("a turn the monthly cap defers counts as monthly-cap and observes no turn spend", async () => {
   const d = deps(model());
   d.store.reserve("2026-10", turn(d).id, 50, 100, 100);

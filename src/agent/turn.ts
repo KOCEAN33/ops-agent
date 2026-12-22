@@ -31,8 +31,13 @@ const MAX_STEPS = 25;
 // that sends thinking back after such a change is refused unless it asks for
 // that thinking to be dropped:
 // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+//
+// cacheControl puts the cache breakpoint on each call's last block, so the next
+// step of the turn reads what this one sent. The system prompt ends with the
+// issue's state, which can change between turns, so expect hits within a turn.
 const MODEL_OPTIONS = {
   anthropic: {
+    cacheControl: { type: "ephemeral" },
     effort: "high",
     thinking: { type: "adaptive", blockBinding: { prefixMismatchBehavior: "drop_block" } },
   } satisfies AnthropicLanguageModelOptions,
@@ -70,7 +75,7 @@ type Attempt = { text: string } | { skipped: "monthly-cap" | "budget" };
 // throws. Either way the turn stays pending and runs again.
 export async function runTurn(d: AgentDeps, turn: Pick<Turn, "id" | "sessionId" | "text">): Promise<Attempt> {
   const started = performance.now();
-  const tokens = { input: 0, output: 0 };
+  const tokens = { input: 0, cacheRead: 0, output: 0 };
   let end: TurnEnd = "failed";
   try {
     const r = await attempt(d, turn, tokens);
@@ -84,6 +89,7 @@ export async function runTurn(d: AgentDeps, turn: Pick<Turn, "id" | "sessionId" 
       m.turnSpend.observe(model, d.store.turnSpend(turn.id));
       m.turnSeconds.observe(model, (performance.now() - started) / 1000);
       m.turnInputTokens.observe(model, tokens.input);
+      m.turnCacheReadTokens.observe(model, tokens.cacheRead);
       m.turnOutputTokens.observe(model, tokens.output);
     }
   }
@@ -92,7 +98,7 @@ export async function runTurn(d: AgentDeps, turn: Pick<Turn, "id" | "sessionId" 
 async function attempt(
   d: AgentDeps,
   turn: Pick<Turn, "id" | "sessionId" | "text">,
-  tokens: { input: number; output: number },
+  tokens: { input: number; cacheRead: number; output: number },
 ): Promise<Attempt> {
   const month = d.now().toISOString().slice(0, 7);
   if (d.store.monthSpend(month) >= d.monthlyCapUsd) return { skipped: "monthly-cap" };

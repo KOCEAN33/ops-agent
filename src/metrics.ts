@@ -83,10 +83,12 @@ export class Metrics {
   readonly turnSpend = new Histogram("ops_agent_turn_spend_usd", "Spend of one turn in USD.", [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5]);
   readonly turnSeconds = new Histogram("ops_agent_turn_duration_seconds", "Duration of a turn's last attempt.", [5, 10, 20, 30, 60, 120, 300, 600]);
   readonly turnInputTokens = new Histogram("ops_agent_turn_input_tokens", "Input tokens of a turn's last attempt.", [1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5]);
+  // Part of the input tokens.
+  readonly turnCacheReadTokens = new Histogram("ops_agent_turn_cache_read_tokens", "Input tokens a turn's last attempt read from the prompt cache.", [1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5]);
   readonly turnOutputTokens = new Histogram("ops_agent_turn_output_tokens", "Output tokens of a turn's last attempt.", [100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4]);
 
   text(): string {
-    const all = [this.spendReserved, this.spendRefunded, this.turns, this.toolCalls, this.turnSpend, this.turnSeconds, this.turnInputTokens, this.turnOutputTokens];
+    const all = [this.spendReserved, this.spendRefunded, this.turns, this.toolCalls, this.turnSpend, this.turnSeconds, this.turnInputTokens, this.turnCacheReadTokens, this.turnOutputTokens];
     return `${all.map((m) => m.text()).join("\n")}\n`;
   }
 }

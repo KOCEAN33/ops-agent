@@ -54,7 +54,7 @@ export class OverBudget extends Error {
 // Every call reserves its worst case against both caps before it runs and
 // settles to the reported cost after. Turns on other sessions run in
 // parallel, and the reservation is what keeps them under the monthly cap.
-export function spendGuard(d: SpendDeps, month: string, turnId: number, tokens = { input: 0, output: 0 }) {
+export function spendGuard(d: SpendDeps, month: string, turnId: number, tokens = { input: 0, cacheRead: 0, output: 0 }) {
   let lastWorst = 0;
   const middleware: LanguageModelMiddleware = {
     specificationVersion: "v4",
@@ -71,6 +71,7 @@ export function spendGuard(d: SpendDeps, month: string, turnId: number, tokens =
         const result = await doGenerate();
         actual = cost(providerUsage(result.usage), d.price);
         tokens.input += result.usage.inputTokens.total ?? 0;
+        tokens.cacheRead += result.usage.inputTokens.cacheRead ?? 0;
         tokens.output += result.usage.outputTokens.total ?? 0;
         return result;
       } catch (e) {
