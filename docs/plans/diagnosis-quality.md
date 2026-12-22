@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 8 first, since it measures the rest. Then 5, 6 and 7, then 9, then 3, 4 and 10. 12 depends on nothing.
+Order: 5, 6 and 7 together, since all three change `issue_summary`. Then 3, 4 and 10, then 8, which measures them all. 9 waits for a deployment, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -39,9 +39,11 @@ A session that never calls `issue_repository` files on the default repository, a
 
 ## Upkeep and cost
 
-### 8. Run the eval baseline
+### 8. Compare with the eval baseline
 
-`eval/run.ts` replays the 8 closed issues that record their fix and grades the cause, the repository and the fix (`docs/guides/evals.md`). Two of the 8 come from one incident. The `--record` pass is done and its grades are checked by hand: 6 of 8 passed for 3.91 USD, and one of the two failures came from an expected cause the first turn could not know, since corrected. That pass is not the baseline, since it grew the recordings as it went. The baseline is still to run: 3 trials of each case without `--record`, before any change to a prompt, tool or model. Runs use the API key in the `.env` for local runs, never the production key.
+The baseline, before any change to a prompt, tool or model, is 22 of 24 passed at commit 6dd8c5e: 3 trials of each of the 8 cases, `runs/2026-12-22T145916.542Z.json` in the evals repository. One case passed 1 of 3 and the other seven 3 of 3. Its two failures recommend raising a limit instead of fixing what reaches it, and both grades are checked by hand. Two of the 8 cases come from one incident.
+
+After the steps above, run the same cases, trials and instructions commit (`docs/guides/evals.md`) without `--record` and compare the pass counts. It costs about 12 USD. Runs use the API key in the `.env` for local runs, never the production key.
 
 ### 9. Confirm the prompt cache
 
