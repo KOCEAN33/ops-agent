@@ -10,7 +10,7 @@ image:
   pullPolicy: IfNotPresent
 
 # Anthropic model ID. src/config.ts holds its price, or set price below.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 # USD per million tokens, all four or none. Overrides the built-in table.
 price: {}
 #   input: 2

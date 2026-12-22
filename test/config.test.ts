@@ -17,8 +17,8 @@ const override = {
 };
 
 test("a listed model takes its price from the built-in table", () => {
-  // Claude Sonnet 5.5 row of https://platform.claude.com/docs/en/about-claude/pricing
-  const c = loadConfig({ ...base, MODEL: "claude-sonnet-5-5" });
+  // Claude Sonnet 5.6 row of https://platform.claude.com/docs/en/about-claude/pricing
+  const c = loadConfig({ ...base, MODEL: "claude-sonnet-5-6" });
   expect(c.price).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
 });
 

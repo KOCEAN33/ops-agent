@@ -1,3 +1,4 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -306,4 +307,33 @@ test("the system prompt ends with where the session's issue is", async () => {
   d.store.setIssue(first.sessionId, 13);
   await runTurn(d, notify(d.store, key, "third alert"));
   expect(system(2)).toEndWith("This alert group's issue is example-platform#13. It stays on that repository, whatever issue_repository records.");
+});
+
+test("a request to Claude Sonnet 5.6 sets its effort and drops thinking whose history changed", async () => {
+  const sent: { headers: Headers; body: any }[] = [];
+  const provider = createAnthropic({
+    apiKey: "test",
+    fetch: Object.assign(
+      async (_: unknown, init?: RequestInit) => {
+        sent.push({ headers: new Headers(init!.headers), body: JSON.parse(String(init!.body)) });
+        return Response.json({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-6",
+          content: [{ type: "text", text: "ok" }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+      },
+      { preconnect: () => {} },
+    ),
+  });
+  const d = deps(model(() => ""), { model: provider("claude-sonnet-5-6") });
+  expect(await runTurn(d, notify(d.store, { alertname: "A", namespace: null }, "alert"))).toEqual({ text: "ok" });
+
+  // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+  expect(sent[0]!.body.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+  expect(sent[0]!.headers.get("anthropic-beta")).toContain("thinking-binding-controls-2026-08-01");
+  expect(sent[0]!.body.output_config).toEqual({ effort: "high" });
 });

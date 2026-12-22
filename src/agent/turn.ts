@@ -1,3 +1,4 @@
+import type { AnthropicLanguageModelOptions } from "@ai-sdk/anthropic";
 import {
   APICallError,
   generateText,
@@ -31,8 +32,17 @@ const MAX_STEPS = 25;
 // Bounds one call. Adaptive thinking counts against it too.
 export const MAX_OUTPUT_TOKENS = 16_000;
 
-// A summary asks for under 500 words. The rest is room for thinking.
-const SUMMARY_MAX_TOKENS = 4_000;
+// Sent with every call. The default effort differs by model, so it is set here.
+// Each turn rebuilds the system prompt and masks old tool output, and a request
+// that sends thinking back after such a change is refused unless it asks for
+// that thinking to be dropped:
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+const MODEL_OPTIONS = {
+  anthropic: {
+    effort: "high",
+    thinking: { type: "adaptive", blockBinding: { prefixMismatchBehavior: "drop_block" } },
+  } satisfies AnthropicLanguageModelOptions,
+};
 
 export interface AgentDeps {
   model: Exclude<LanguageModel, string>;
@@ -143,6 +153,7 @@ async function attempt(
     model: d.model,
     middleware: {
       specificationVersion: "v4",
+      transformParams: async ({ params }) => ({ ...params, providerOptions: MODEL_OPTIONS }),
       wrapGenerate: async ({ doGenerate, params }) => {
         const inputTokens = Buffer.byteLength(JSON.stringify([params.prompt, params.tools])) + INPUT_ALLOWANCE_TOKENS;
         const outputTokens = params.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
@@ -201,7 +212,8 @@ async function attempt(
         model,
         instructions: SUMMARY_INSTRUCTIONS,
         messages: [{ role: "user", content: [{ type: "text", text: input }] }],
-        maxOutputTokens: SUMMARY_MAX_TOKENS,
+        // Asks for under 500 words. The rest is room for thinking.
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
         timeout: { stepMs: d.stepTimeoutMs },
       });
       // A stored summary stands in for its turns from then on, and the next
