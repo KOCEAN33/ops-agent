@@ -7,7 +7,6 @@ Deferred work: each item names what triggers it.
 - **Compaction thresholds**: context compaction has run only against a mock model (unverified), so `COMPACTION` in `src/server.ts` and the summary prompt in `src/agent/compact.ts` are unmeasured. When real sessions grow long enough to compact, measure both. From the former `docs/NEXT.md` pointers.
 - **Issue link in Discord**: the thread does not name its issue. If the owner looks the issue up by hand, post its URL in the thread once it opens.
 - **Minimum share measurement**: the 20% minimum share in Autonomous targets in `docs/design/chosen.md` is unmeasured. Before autonomous stops are turned on, have approval-path turns compute and report each candidate's share without stopping, and set the value from what real pressure shows.
-- **Prompt caching**: worth adding once tool loops resend long histories within a turn. The spend math already prices cache reads and 5-minute cache writes.
 - **Org-level pricing modifiers**: `cost()` assumes list prices. An organization default of `inference_geo: "us"` (1.1x) or a 1-hour cache TTL would make it underbill. Check the owner's Anthropic organization settings before deployment.
 - **Other providers**: add OpenRouter and OrcaRouter when their keys exist, each with its own price source for the spend middleware.
 - **Outbox log volume**: during a Discord outage the outbox logs a failed post on every 2-second poll. When logs ship to Loki and an outage floods them, log once per outage instead.
