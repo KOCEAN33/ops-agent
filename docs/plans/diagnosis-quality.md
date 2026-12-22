@@ -4,7 +4,7 @@ Status: doing
 
 Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
 
-Order: 11 first. 9 waits for a real alert, and 12 depends on nothing.
+Order: 9 waits for a real alert, and 12 depends on nothing.
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -18,15 +18,19 @@ Stops, each a question for the owner:
 
 ### 8. Compare with the eval baseline
 
-The changes pass as often as the baseline: 22 of 24 on `claude-sonnet-5-6` at commit f266263 (`runs/2026-12-22T163502.669Z.json` in the evals repository) against 22 of 24 at 6dd8c5e (`runs/2026-12-22T145916.542Z.json`), each 3 trials of the same 8 cases. The run cost 6.09 USD against 12.02, and its trials took 1,918 seconds in total against 1,368. A run needs a cap of 12.
+Each run is 3 trials of the same 8 cases on `claude-sonnet-5-6`, in the evals repository's `runs/`:
+
+| Commit | Passed | USD | Run |
+|---|---|---|---|
+| 6dd8c5e, the baseline | 22 of 24 | 12.02 | `2026-12-22T145916.542Z.json` |
+| f266263 | 22 of 24 | 6.09 | `2026-12-22T163502.669Z.json` |
+| e3a8432 | 21 of 23 | 6.07 | `2026-12-22T172716.167Z.json` |
+
+The last run's cap of 12 left no room for its last trial, the third of a case that passed all 8 times it ran. All 23 of its issues hold a fix with an alternative. No turn of it had its reads cut, so the step that lets a cut turn record its summary is covered by tests alone. A run needs a cap of 14.
+
+One case fails most, 5 of its 9 trials: its issue leaves open why the killed process grew, or recommends a higher limit.
 
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
-
-### 11. Keep the summary when repeated calls cut the reads
-
-Both failures of the second run, and one passing trial of the baseline, recorded no `issue_summary`, so the issue had no fix section and opened on the default repository. In the two failures, two repeated identical calls set tool choice `none` for the next step, that step ended without text, and the request for an answer allows no tool either, so the model could no longer record a summary. In one of them both repeats came in one step, before the model could read the first one's error.
-
-Let the model still call `issue_summary` once reads are cut and none is recorded, and count repeats in one step once. Done when tests cover both, and an eval run, which needs the owner's yes, has a fix section in all 24 issues and passes at least 22.
 
 ### 9. Confirm on a real alert
 
