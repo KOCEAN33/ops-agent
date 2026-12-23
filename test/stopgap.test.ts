@@ -615,6 +615,42 @@ test("on filling storage the workload whose volumes there grew most is stopped, 
   expect((await threatStop(tools, newTurn(store).turnId)).stopped).toBe("deployments example-app/small");
 });
 
+test("an empty class names the volumes that have no StorageClass", async () => {
+  pressure();
+  const pods = objects[`/api/v1/namespaces/${NS}/pods`].items;
+  pods[1].spec = mounting("big-classed");
+  pods[2].spec = mounting("small-static");
+  objects[`/api/v1/namespaces/${NS}/persistentvolumeclaims`] = {
+    items: [{ metadata: { name: "big-classed" }, spec: { storageClassName: "ssd" } }, { metadata: { name: "small-static" }, spec: {} }],
+  };
+  promql = (q) => {
+    if (q === "(pool_used)") return [[{}, 95]];
+    if (q === "(pool_size)") return [[{}, 100]];
+    if (q.includes("kubelet_volume_stats_used_bytes")) {
+      return [
+        [{ namespace: NS, persistentvolumeclaim: "big-classed" }, 9],
+        [{ namespace: NS, persistentvolumeclaim: "small-static" }, 5],
+      ];
+    }
+    return q.startsWith("delta((pool_used)") ? [[{}, 10]] : [];
+  };
+  const { store, tools } = setup({ threat: { url, now: () => new Date(), storage: [{ ...pool, storageClasses: [""] }] } });
+  expect((await threatStop(tools, newTurn(store).turnId)).stopped).toBe("deployments example-app/small");
+});
+
+test("disk pressure stops nothing without approval, whatever the store holds", async () => {
+  pressure();
+  promql = (q) => {
+    if (q.includes("DiskPressure")) return [[{ node: "node-1", condition: "DiskPressure" }, 1]];
+    return q.startsWith("sum by (namespace, pod)") ? [[{ namespace: NS, pod: "big-pod" }, 100]] : [];
+  };
+  const { store, tools } = setup();
+  const r = await threatStop(tools, newTurn(store).turnId);
+  expect(r.stopped).toBeNull();
+  expect(r.threats[0]).toMatchObject({ threat: "node/node-1", largest: [] });
+  expect(writes).toEqual([]);
+});
+
 function agent(store: Store, tools: ReturnType<typeof stopgapTools>, m: MockLanguageModelV4): AgentDeps {
   return {
     model: m,

@@ -97,11 +97,12 @@ stoppable:
   autonomous: false
   # Storage several applications fill together, for the threat test. used and
   # size are PromQL that answer one series in bytes, from node-exporter or the
-  # kubelet, and storageClasses name the volumes on it.
+  # kubelet. Name the job in them, since an application can export any metric
+  # name. storageClasses name the volumes on it, "" those without a class.
   storage: []
   #  - name: pool
-  #    used: node_filesystem_size_bytes{mountpoint="/pool"} - node_filesystem_avail_bytes{mountpoint="/pool"}
-  #    size: node_filesystem_size_bytes{mountpoint="/pool"}
+  #    used: node_filesystem_size_bytes{job="node-exporter",mountpoint="/pool"} - node_filesystem_avail_bytes{job="node-exporter",mountpoint="/pool"}
+  #    size: node_filesystem_size_bytes{job="node-exporter",mountpoint="/pool"}
   #    storageClasses: [example-ssd]
 
 # Both set turn the Discord bot on. Quote every ID: Helm reads a bare number as

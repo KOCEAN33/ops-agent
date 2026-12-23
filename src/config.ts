@@ -190,7 +190,7 @@ function github(env: Env, repos: string[]): Config["github"] {
 }
 
 const sharedStorage = z.array(
-  z.strictObject({ name: z.string().min(1), used: z.string().min(1), size: z.string().min(1), storageClasses: z.array(z.string().min(1)).min(1) }),
+  z.strictObject({ name: z.string().min(1), used: z.string().min(1), size: z.string().min(1), storageClasses: z.array(z.string()).min(1) }),
 );
 
 function flag(env: Env, name: string): boolean {

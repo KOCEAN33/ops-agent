@@ -218,6 +218,11 @@ test("stopgaps that could not work or would reach a wrong path fail the start", 
   for (const [over, message] of bad) expect(() => loadConfig({ ...stopgaps, ...over })).toThrow(message);
 });
 
+test("a shared storage can name the volumes that have no StorageClass", () => {
+  const storage = [{ name: "pool", used: "used_bytes", size: "size_bytes", storageClasses: [""] }];
+  expect(loadConfig({ ...stopgaps, SHARED_STORAGE: JSON.stringify(storage) }).stopgaps!.storage).toEqual(storage);
+});
+
 test("config.yaml's stoppable block sets the same stopgaps as the chart's variables", () => {
   const yaml = `
 stoppable:

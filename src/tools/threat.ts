@@ -12,7 +12,7 @@ export interface SharedStorage {
   // PromQL, each one series of bytes from node-exporter or the kubelet.
   used: string;
   size: string;
-  // The StorageClasses whose volumes fill it.
+  // The StorageClasses whose volumes fill it, "" for volumes without one.
   storageClasses: string[];
 }
 
@@ -185,11 +185,11 @@ export async function workloads(c: KubeConn, namespaces: string[], label: string
 
 // What a node runs short of under each condition. A node that is not ready is
 // most often out of memory, and its last samples soon go stale, which leaves no
-// share to act on.
-const CONSUMED: Record<string, string> = {
+// share to act on. DiskPressure has no entry, so its stop waits for approval
+// (docs/design/chosen.md, Autonomous targets).
+const CONSUMED: Partial<Record<string, string>> = {
   MemoryPressure: "container_memory_working_set_bytes",
   Ready: "container_memory_working_set_bytes",
-  DiskPressure: "container_fs_usage_bytes",
   PIDPressure: "container_processes",
 };
 
@@ -202,7 +202,9 @@ export async function shares(d: ThreatDeps, c: KubeConn, t: Threat, all: Workloa
   let of: (w: Workload) => number;
   if ("node" in t.on) {
     const { node, condition } = t.on;
-    const pods = await vector(d, `sum by (namespace, pod) (${CONSUMED[condition]}{${KUBELET},container!="",node=${JSON.stringify(node)}})`, signal);
+    const consumed = CONSUMED[condition];
+    if (!consumed) return new Map();
+    const pods = await vector(d, `sum by (namespace, pod) (${consumed}{${KUBELET},container!="",node=${JSON.stringify(node)}})`, signal);
     total = pods.reduce((n, s) => n + s.value, 0);
     of = (w) => pods.reduce((n, { metric, value }) => (metric.namespace === w.namespace && w.pods.has(metric.pod!) ? n + value : n), 0);
   } else {
