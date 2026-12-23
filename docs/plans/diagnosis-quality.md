@@ -29,7 +29,7 @@ Each run is 3 trials of the same 8 cases on `claude-sonnet-5-6`, in the evals re
 
 The run at e3a8432 had a cap of 12, which left no room for its last trial, so a run needs a cap of 14. The run at aeb21bd covers the changed tool descriptions and is one pass under the baseline, a gap of one trial that 24 trials cannot tell from chance. All its issues hold a fix with an alternative, and no limit cut a turn of it, so tests alone cover the cut turns.
 
-One case fails most, 7 of its 12 trials: its issue leaves open why the killed process grew, or recommends a higher limit. `docs/plans/memory-kill-evidence.md` takes it up. The third failure at aeb21bd is the first of its case in the 12 trials of these runs: the issue names the retry loop but not why the program keeps retrying.
+One case fails most, 7 of its 12 trials: its issue leaves open why the killed process grew, or recommends a higher limit. With the `ContainerOOMKill` runbook and the kernel's process table in its recording, it passes 6 of 6 (`2026-12-23T072829.419Z.json`), so its later counts do not compare with this table. The third failure at aeb21bd is the first of its case in the 12 trials of these runs: the issue names the retry loop but not why the program keeps retrying.
 
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
 
