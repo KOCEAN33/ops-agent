@@ -22,6 +22,8 @@ Stops, each a question for the owner:
 
 `runbooks/ContainerOOMKill.md` is committed in the private instructions repository and not pushed. It loads on that alert group alone, so no other case's prompt changes, and the run needs this case alone. It holds general rules: naming the case's program or its answer would teach the test.
 
+The first run passed 2 of 6 (`runs/2026-12-23T065938.121Z.json` in the evals repository, 1.99 USD). The fix passed in all 6, and the cause failed in 4: those issues name the load but argue against it from the next run, which passed under the same load. The runbook asks for the read that speaks against the cause, which invites this. All 6 also asked for the kernel's process table, which the recording lacks and the host's journal still holds. Before another run, reword the rule so a marked guess stays the conclusion, and ask the owner whether the table may join the case.
+
 Run 6 trials of the case from a checkout of that commit as `INSTRUCTIONS_DIR`, with `--cap-usd 10`. How to run is in the evals repository's README. A trial cost 0.24 to 0.82 USD in earlier runs, and one starts only with 6 USD left under the cap. Push the runbook when at least 5 pass.
 
 ## 2. Apply the exporter
