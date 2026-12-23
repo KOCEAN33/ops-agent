@@ -130,6 +130,16 @@ spec:
             - name: STOPPABLE_LABEL_DOMAIN
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.stoppable.enabled }}
+            - name: STOPGAPS_ENABLED
+              value: "true"
+            - name: AUTONOMOUS_STOPS
+              value: {{ .Values.stoppable.autonomous | quote }}
+            {{- with .Values.stoppable.storage }}
+            - name: SHARED_STORAGE
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- end }}
             {{- include "ops-agent.secretEnv" (dict "env" "ANTHROPIC_API_KEY" "secret" $secret "key" $k.anthropicApiKey) | nindent 12 }}
             {{- include "ops-agent.secretEnv" (dict "env" "WEBHOOK_TOKEN" "secret" $secret "key" $k.webhookToken) | nindent 12 }}
             {{- if $discord }}

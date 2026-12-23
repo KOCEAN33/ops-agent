@@ -13,7 +13,7 @@ import type { Fallback } from "../config";
 import { ANSWER_NOW, history, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
 import type { Metrics, TurnEnd } from "../metrics";
 import { handoff } from "../owner/issues";
-import type { Store, Turn, TurnCut } from "../store";
+import type { Store, Turn, TurnCut, Write } from "../store";
 import { turnTools, type ReadTool } from "../tools/contract";
 import { notices } from "../owner/notices";
 
@@ -62,6 +62,9 @@ export interface AgentDeps extends SpendDeps {
   now: () => Date;
   // Fixed for the process's life, so a session sees the same tools each turn.
   tools: Record<string, ReadTool>;
+  // The stopgap tools, bound to the turn whose approvals and writes they use.
+  // Absent when the deployment turns them off.
+  stopgaps?: (turnId: number) => Record<string, ReadTool>;
   // Bounds one step: the model call, its retries and its tools. A stalled call
   // would otherwise hold one of the queue's few turn slots until a restart.
   stepTimeoutMs: number;
@@ -76,15 +79,24 @@ const REFUSED = notices.refused;
 // Stored in place of a refused turn. A request that still holds what a safety
 // classifier declined is usually declined again, which would mute the session:
 // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
-// The tools only read, so leaving out their calls hides no change to the cluster.
-// The issue can still hold that turn's summary, which the next one replaces.
-const refusedTurn = (summarized: boolean): ModelMessage => {
+// The stopgaps the turn took are named, since its calls are left out. The issue can still hold that turn's summary, which the next one replaces.
+const refusedTurn = (summarized: boolean, writes: Write[]): ModelMessage => {
   const kept = " It recorded an issue summary first, which the issue holds. Read its cause with the sessions tool before you call issue_summary again, and carry forward what still holds.";
   return {
     role: "user",
-    content: [{ type: "text", text: `A turn of this session was declined by a safety classifier, so its messages are left out here.${summarized ? kept : ""}` }],
+    content: [{ type: "text", text: `A turn of this session was declined by a safety classifier, so its messages are left out here.${summarized ? kept : ""}${writes.length > 0 ? ` ${stopgapState(writes)}` : ""}` }],
   };
 };
+
+// What the Write record holds, so a stop stays known when the turn that made it
+// left no messages, such as one dropped after its last attempt.
+function stopgapState(writes: Write[]): string {
+  const state = { done: "done", refused: "refused by the API server, so not done" };
+  const items = writes.map((w) => `${w.kind} ${w.namespace}/${w.name} (${w.state ? state[w.state] : "no answer from the API server, may have run"})`);
+  return `Stopgaps it took: ${items.join("; ")}.`;
+}
+
+const STOPGAP_INSTRUCTIONS = `Your stopgaps are the stop_ tools. Take one only while a service does harm that will not wait for the fix, and choose the smallest that ends the harm. When an alert points at a node or shared storage, call stop_for_threat if you have it. Any other stop waits for the owner's button, so finish the reads that show the target is the cause first. Read the object again after a stop, and report what you see, not what you asked for. In your answer, say what you stopped and the command that undoes it.`;
 
 // Where the session's issue is, for the model's report. The issue is written
 // after the turn, by code, so the model cannot learn it from a tool result.
@@ -180,7 +192,7 @@ async function attempt(
   });
 
   const user: ModelMessage = { role: "user", content: [{ type: "text", text: turn.text }] };
-  const { tools, mustAnswer, readCut } = turnTools(d.tools, (tool) => d.metrics.toolCalls.inc({ tool }));
+  const { tools, mustAnswer, readCut } = turnTools({ ...d.tools, ...d.stopgaps?.(turn.id) }, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
   const handoffOf = (messages: ModelMessage[], answer: string | null, ended: string) => {
@@ -214,7 +226,14 @@ async function attempt(
       return s.text;
     };
     const past = await history(d.store, turn.sessionId, d.compaction, summarize);
-    const instructions = [BASE_INSTRUCTIONS, await d.instructions(d.store.groupKey(turn.sessionId).alertname), issueState(d.store, turn.sessionId)]
+    const writes = d.store.sessionWrites(turn.sessionId);
+    const instructions = [
+      BASE_INSTRUCTIONS,
+      d.stopgaps && STOPGAP_INSTRUCTIONS,
+      await d.instructions(d.store.groupKey(turn.sessionId).alertname),
+      issueState(d.store, turn.sessionId),
+      writes.length > 0 && `This is the record of this alert group's session. ${stopgapState(writes)}`,
+    ]
       .filter(Boolean)
       .join("\n\n");
     const result = await generateText({
@@ -292,7 +311,7 @@ async function attempt(
     if (text || stopped === NO_ANSWER) post += `\n\n${notices.turnCut(end, steps, turnSpent)}`;
   }
   const handedOff = handoffOf(messages, text || null, stopped);
-  d.store.endTurn(turn.id, end, refused ? [refusedTurn(handedOff?.fix !== undefined)] : messages, post, handedOff);
+  d.store.endTurn(turn.id, end, refused ? [refusedTurn(handedOff?.fix !== undefined, d.store.turnWrites(turn.id))] : messages, post, handedOff);
   return { text, end };
 }
 

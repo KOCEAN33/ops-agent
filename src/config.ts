@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { ExtraKind } from "./tools/kube";
+import { namespace, type ExtraKind } from "./tools/kube";
+import type { SharedStorage } from "./tools/threat";
 
 // USD per million tokens, for the configured model.
 export interface Price {
@@ -49,6 +50,9 @@ export interface Config {
   github: { appId: string; key: string } | null;
   // Hosts whose links survive in Discord posts and issues.
   linkHosts: Set<string>;
+  // Null leaves the stopgap tools out. Only on once the admission policy holds
+  // the ServiceAccount (docs/design/shape.md, Write boundary).
+  stopgaps: { namespaces: string[]; label: string | null; autonomous: boolean; storage: SharedStorage[] } | null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -185,6 +189,33 @@ function github(env: Env, repos: string[]): Config["github"] {
   return g;
 }
 
+const sharedStorage = z.array(
+  z.strictObject({ name: z.string().min(1), used: z.string().min(1), size: z.string().min(1), storageClasses: z.array(z.string().min(1)).min(1) }),
+);
+
+function flag(env: Env, name: string): boolean {
+  const v = env[name] || "false";
+  if (v !== "true" && v !== "false") throw new Error(`${name} is not true or false`);
+  return v === "true";
+}
+
+function stopgaps(env: Env): Config["stopgaps"] {
+  if (!flag(env, "STOPGAPS_ENABLED")) return null;
+  const namespaces = required(env, "STOPPABLE_NAMESPACES").split(",").map((n) => n.trim());
+  // A name joins the request path.
+  for (const n of namespaces) if (!namespace.safeParse(n).success) throw new Error(`STOPPABLE_NAMESPACES entry ${JSON.stringify(n)} is not a namespace name`);
+  if (!kube(env)) throw new Error("STOPGAPS_ENABLED needs the Kubernetes API");
+  const autonomous = flag(env, "AUTONOMOUS_STOPS");
+  if (autonomous) for (const n of ["STOPPABLE_LABEL_DOMAIN", "PROMETHEUS_URL"]) required(env, n);
+  let storage: SharedStorage[];
+  try {
+    storage = sharedStorage.parse(JSON.parse(env.SHARED_STORAGE || "[]"));
+  } catch (e) {
+    throw new Error(`SHARED_STORAGE is not a JSON list of {name, used, size, storageClasses}: ${e instanceof z.ZodError ? z.prettifyError(e) : String(e)}`);
+  }
+  return { namespaces, label: env.STOPPABLE_LABEL_DOMAIN ? `${env.STOPPABLE_LABEL_DOMAIN}/stoppable` : null, autonomous, storage };
+}
+
 // A local config.yaml's paths, in the chart values' shape, and the variable
 // each sets. local holds what the chart fixes in a pod. A pod has no such file
 // and gets every setting as a variable from the chart.
@@ -200,6 +231,11 @@ const YAML_VARS: [string, string][] = [
   ["lokiUrl", "LOKI_URL"],
   ["extraReadKinds", "KUBE_EXTRA_KINDS"],
   ["linkAllowlist", "LINK_ALLOWLIST"],
+  ["stoppable.enabled", "STOPGAPS_ENABLED"],
+  ["stoppable.namespaces", "STOPPABLE_NAMESPACES"],
+  ["stoppable.labelDomain", "STOPPABLE_LABEL_DOMAIN"],
+  ["stoppable.autonomous", "AUTONOMOUS_STOPS"],
+  ["stoppable.storage", "SHARED_STORAGE"],
   ["discord.channelId", "DISCORD_CHANNEL_ID"],
   ["discord.ownerId", "DISCORD_OWNER_ID"],
   ["github.appId", "GITHUB_APP_ID"],
@@ -211,6 +247,9 @@ const YAML_VARS: [string, string][] = [
   ["local.instructionsDir", "INSTRUCTIONS_DIR"],
 ];
 
+// Lists of objects, which travel as JSON.
+const JSON_VARS = new Set(["KUBE_EXTRA_KINDS", "SHARED_STORAGE"]);
+
 // YAML reads a bare 18-digit Discord ID as a float and rounds it.
 const ID_PATHS = new Set(["discord.channelId", "discord.ownerId", "github.appId"]);
 
@@ -221,7 +260,7 @@ export function settingsFromYaml(text: string): Env {
     const v = path.split(".").reduce<any>((o, k) => o?.[k], root);
     if (v === undefined || v === null || v === "") continue;
     if (ID_PATHS.has(path) && typeof v !== "string") throw new Error(`${path} in config.yaml must be quoted`);
-    env[name] = name === "KUBE_EXTRA_KINDS" ? JSON.stringify(v) : Array.isArray(v) ? v.join(",") : String(v);
+    env[name] = JSON_VARS.has(name) ? JSON.stringify(v) : Array.isArray(v) ? v.join(",") : String(v);
   }
   return env;
 }
@@ -258,5 +297,6 @@ export function loadConfig(env: Env = process.env): Config {
         .map((h) => h.trim().toLowerCase())
         .filter(Boolean),
     ),
+    stopgaps: stopgaps(env),
   };
 }

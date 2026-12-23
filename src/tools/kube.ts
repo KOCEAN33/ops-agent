@@ -47,11 +47,11 @@ interface KindPath {
 
 // Kubernetes object names. The patterns also keep a slash out of the request
 // path, so a name cannot reach a subresource such as pods/log.
-const namespace = z
+export const namespace = z
   .string()
   .max(63)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
-const name = z
+export const name = z
   .string()
   .max(253)
   .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/);
@@ -68,19 +68,39 @@ const MAX_LOG_CHARS = 20_000;
 // which repeats what the object already shows.
 const MAX_ANNOTATION_CHARS = 500;
 
-async function request(c: KubeConn, path: string, signal: AbortSignal, accept = "application/json") {
+export async function request(c: KubeConn, path: string, signal: AbortSignal, accept = "application/json") {
   return (await send(c, path, signal, accept)).json();
 }
 
-async function send(c: KubeConn, path: string, signal: AbortSignal, accept: string): Promise<Response> {
+async function call(c: KubeConn, path: string, signal: AbortSignal, headers: Record<string, string>, write?: { method: string; body: unknown }): Promise<Response> {
   const token = await c.token();
-  const res = await fetch(`${c.url}/${path}`, {
-    headers: { accept, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+  return fetch(`${c.url}/${path}`, {
+    headers: { ...headers, ...(token ? { authorization: `Bearer ${token}` } : {}) },
     signal,
+    ...(write ? { method: write.method, body: JSON.stringify(write.body) } : {}),
     ...(c.ca ? { tls: { ca: c.ca } } : {}),
   });
+}
+
+const messageOf = async (res: Response) => ((await res.json().catch(() => null)) as { message?: string } | null)?.message ?? res.statusText;
+
+// The API server refused the write, so it changed nothing. Any other failure
+// of a write may have run.
+export class RefusedWrite extends Error {}
+
+export async function kubeWrite(c: KubeConn, method: "PATCH" | "DELETE", path: string, body: unknown, signal: AbortSignal) {
+  const type = method === "PATCH" ? "application/merge-patch+json" : "application/json";
+  const res = await call(c, path, signal, { accept: "application/json", "content-type": type }, { method, body });
+  if (res.ok) return;
+  const text = `the Kubernetes API answered ${res.status}: ${await messageOf(res)}`;
+  if (res.status >= 400 && res.status < 500 && res.status !== 408) throw new RefusedWrite(text);
+  throw new Error(text);
+}
+
+async function send(c: KubeConn, path: string, signal: AbortSignal, accept: string): Promise<Response> {
+  const res = await call(c, path, signal, { accept });
   if (res.ok) return res;
-  const message = ((await res.json().catch(() => null)) as { message?: string } | null)?.message ?? res.statusText;
+  const message = await messageOf(res);
   if (res.status === 404) throw new ToolError(`not found: ${message}`, "List the kind to find the right name or namespace.");
   if (res.status === 403) {
     throw new ToolError(`the agent's role cannot read this: ${message}`, "Do not retry. Read something else, or answer with what you have.");

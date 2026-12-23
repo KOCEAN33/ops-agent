@@ -4,7 +4,7 @@ import { clean } from "./links";
 import { issueText } from "./notices";
 import type { GroupKey } from "../alert";
 import { githubApp, type GitHubDeps } from "../github";
-import type { IssueWrite, Store } from "../store";
+import type { IssueWrite, Store, Write } from "../store";
 import { readTool, unwrap, type ReadTool } from "../tools/contract";
 
 export interface Fix {
@@ -115,9 +115,7 @@ const MAX_SYMPTOM = 10_000;
 const MAX_CAUSE = 32_000;
 const MAX_FIX = 20_000;
 const MAX_TITLE = 200;
-
-// The stopgap tools do not exist yet. Once they do, the actions section comes
-// from the Write record, so the model never claims an action that did not run.
+const MAX_ACTIONS = 30;
 
 // The notice stays on the cut line, which could otherwise end as an underline
 // that makes the line above it a heading.
@@ -179,11 +177,17 @@ function fixSection(f: Fix, hosts: ReadonlySet<string>): string {
   ].join("\n\n");
 }
 
+// From the Write record, so the model never claims an action that did not run.
+function actionsSection(writes: Write[]): string {
+  const ran = writes.filter((w) => w.state !== "refused");
+  return ran.length > 0 ? ran.slice(-MAX_ACTIONS).map(issueText.action).join("\n") : issueText.noActions;
+}
+
 const markerLine = (marker: string) => `<!-- ops-agent:${marker} -->`;
 
 // earlier, owner/name#number, is the closed issue of the group's session
 // before this one, which GitHub links.
-export function issueBody(h: Handoff, hosts: ReadonlySet<string>, marker: string, earlier: string | null = null): string {
+export function issueBody(h: Handoff, hosts: ReadonlySet<string>, marker: string, earlier: string | null = null, writes: Write[] = []): string {
   // Cleaning runs on the whole text and the cut after it: cleaning lengthens
   // text, and a token cut in half no longer matches its redaction pattern.
   return [
@@ -191,7 +195,7 @@ export function issueBody(h: Handoff, hosts: ReadonlySet<string>, marker: string
     `### ${issueText.symptom}\n\n${closed(cut(cleanMarkdown(h.symptom, hosts), MAX_SYMPTOM))}`,
     `### ${issueText.cause}\n\n${closed(cut(cleanMarkdown(h.cause, hosts), MAX_CAUSE))}`,
     `### ${issueText.fix}\n\n${h.fix ? closed(cut(fixSection(h.fix, hosts), MAX_FIX)) : issueText.noFix}`,
-    `### ${issueText.actions}\n\n${issueText.noActions}`,
+    `### ${issueText.actions}\n\n${actionsSection(writes)}`,
     markerLine(marker),
   ].join("\n\n");
 }
@@ -297,7 +301,7 @@ export class IssueQueue {
   private async deliver(w: IssueWrite) {
     const issue = this.d.store.issue(w.sessionId);
     const repo = this.repo(w);
-    const body = issueBody(this.current(w), this.d.linkHosts, issue.marker, this.d.store.earlierIssue(w.sessionId));
+    const body = issueBody(this.current(w), this.d.linkHosts, issue.marker, this.d.store.earlierIssue(w.sessionId), this.d.store.sessionWrites(w.sessionId));
     if (issue.number !== null) return this.d.api.edit(repo, issue.number, body);
     // An earlier open may have run and lost its response. Its issue carries
     // the session's marker.

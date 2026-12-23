@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import type { ModelMessage } from "ai";
 import type { GroupKey } from "./alert";
 import type { Handoff } from "./owner/issues";
-import { notices } from "./owner/notices";
+import { issueText, notices } from "./owner/notices";
 import type { ReadCut } from "./tools/contract";
 
 export interface Turn {
@@ -30,6 +30,35 @@ export interface Post {
   text: string;
   // Messages of the post already sent, so a retry resumes after them.
   sentChunks: number;
+  // The approval the post asks the owner for, whose buttons it carries.
+  approvalId: number | null;
+}
+
+// The one object a stopgap acts on.
+export interface StopTarget {
+  kind: "deployments" | "statefulsets" | "cronjobs" | "pods";
+  namespace: string;
+  name: string;
+}
+
+// An approval is pending until the owner presses a button or the wait ends. An
+// approved one is used by the write it authorizes.
+export type ApprovalState = "pending" | "approved" | "denied" | "expired" | "used";
+
+// A row of the Write record (docs/design/shape.md), committed before the
+// write's API call. state stays null until the API answers, so a null one may
+// have run.
+export interface Write extends StopTarget {
+  id: number;
+  // The command that undoes it. Null for a deleted pod, which its controller
+  // replaces.
+  undo: string | null;
+  // What an autonomous stop acted on, such as node/node-1. Null for a stop the
+  // owner approved.
+  threat: string | null;
+  state: "done" | "refused" | null;
+  // Epoch milliseconds.
+  at: number;
 }
 
 // A hand-off waiting for GitHub.
@@ -162,7 +191,38 @@ export class Store {
         through_id INTEGER NOT NULL,
         text TEXT NOT NULL
       )`);
-      for (const [table, column] of [["sessions", "opened_at"], ["issue_writes", "queued_at"]] as const) {
+      // One request per action and turn, so a rerun finds the owner's answer
+      // instead of asking again.
+      this.db.run(`CREATE TABLE IF NOT EXISTS approvals (
+        id INTEGER PRIMARY KEY,
+        turn_id INTEGER NOT NULL REFERENCES turns(id),
+        kind TEXT NOT NULL,
+        namespace TEXT NOT NULL,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        decided_at INTEGER,
+        UNIQUE (turn_id, kind, namespace, name)
+      )`);
+      // held keeps an autonomous stop's threat from a second one until the
+      // owner replies in the stop's thread.
+      this.db.run(`CREATE TABLE IF NOT EXISTS writes (
+        id INTEGER PRIMARY KEY,
+        turn_id INTEGER NOT NULL REFERENCES turns(id),
+        kind TEXT NOT NULL,
+        namespace TEXT NOT NULL,
+        name TEXT NOT NULL,
+        undo TEXT,
+        approval_id INTEGER UNIQUE REFERENCES approvals(id),
+        threat TEXT,
+        held INTEGER NOT NULL DEFAULT 0,
+        state TEXT,
+        at INTEGER NOT NULL,
+        UNIQUE (turn_id, kind, namespace, name),
+        CHECK ((approval_id IS NULL) <> (threat IS NULL))
+      )`);
+      this.db.run("CREATE UNIQUE INDEX IF NOT EXISTS turn_autonomous_stop ON writes (turn_id) WHERE threat IS NOT NULL");
+      this.db.run("CREATE UNIQUE INDEX IF NOT EXISTS held_threat ON writes (threat) WHERE held = 1");
+      for (const [table, column] of [["sessions", "opened_at"], ["issue_writes", "queued_at"], ["posts", "approval_id"]] as const) {
         if (!this.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column)) {
           this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`);
         }
@@ -230,9 +290,9 @@ export class Store {
       if (!row) return null;
       if (row.attempts >= maxAttempts) {
         this.db.query("UPDATE turns SET ended = 'attempts' WHERE id = ?").run(turnId);
-        this.db
-          .query("INSERT INTO posts (session_id, text) SELECT session_id, ? FROM turns WHERE id = ?")
-          .run(notices.turnDropped(maxAttempts), turnId);
+        const dropped = notices.turnDropped(maxAttempts);
+        this.db.query("INSERT INTO posts (session_id, text) SELECT session_id, ? FROM turns WHERE id = ?").run(dropped, turnId);
+        this.handOffStops(turnId, dropped);
         return null;
       }
       // After the last attempt fails, the next claim only ends the turn, so it
@@ -261,16 +321,142 @@ export class Store {
     this.db.transaction(() => {
       for (const m of messages) insert.run(JSON.stringify(m), turnId);
       this.db.query("INSERT INTO posts (session_id, text) SELECT session_id, ? FROM turns WHERE id = ?").run(post, turnId);
-      if (handoff) {
-        this.db
-          .query("INSERT OR IGNORE INTO issues (session_id, marker) SELECT session_id, ? FROM turns WHERE id = ?")
-          .run(crypto.randomUUID(), turnId);
-        this.db
-          .query("INSERT INTO issue_writes (session_id, handoff, queued_at) SELECT session_id, ?, ? FROM turns WHERE id = ?")
-          .run(JSON.stringify(handoff), this.now().getTime(), turnId);
-      }
+      if (handoff) this.queueHandoff(turnId, handoff);
+      else this.handOffStops(turnId, post);
       this.db.query("UPDATE turns SET ended = ? WHERE id = ?").run(end, turnId);
     })();
+  }
+
+  private queueHandoff(turnId: number, handoff: Handoff) {
+    this.db
+      .query("INSERT OR IGNORE INTO issues (session_id, marker) SELECT session_id, ? FROM turns WHERE id = ?")
+      .run(crypto.randomUUID(), turnId);
+    this.db
+      .query("INSERT INTO issue_writes (session_id, handoff, queued_at) SELECT session_id, ?, ? FROM turns WHERE id = ?")
+      .run(JSON.stringify(handoff), this.now().getTime(), turnId);
+  }
+
+  // A turn that ends without a hand-off of its own still puts its stopgaps in
+  // the issue: the session's last hand-off goes out again, since the queue adds
+  // the actions as it writes. ended says why the turn ended, for a session
+  // that has handed off nothing yet.
+  private handOffStops(turnId: number, ended: string) {
+    if (this.turnWrites(turnId).length === 0) return;
+    const { s: sessionId } = this.db.query<{ s: number }, [number]>("SELECT session_id AS s FROM turns WHERE id = ?").get(turnId)!;
+    const last = this.db
+      .query<{ handoff: string }, [number]>("SELECT handoff FROM issue_writes WHERE session_id = ? ORDER BY id DESC LIMIT 1")
+      .get(sessionId);
+    const { alertname, namespace } = this.groupKey(sessionId);
+    this.queueHandoff(
+      turnId,
+      last ? JSON.parse(last.handoff) : { symptom: issueText.fallbackSymptom(alertname, namespace, this.firingCount(sessionId)), cause: ended },
+    );
+  }
+
+  // Asks the owner to approve one action of a pending turn, once: the request
+  // and its post commit together, and a rerun gets the request it made before.
+  requestApproval(turnId: number, t: StopTarget, text: string): number {
+    return this.db.transaction(() => {
+      const known = this.db
+        .query<{ id: number }, [number, string, string, string]>("SELECT id FROM approvals WHERE turn_id = ? AND kind = ? AND namespace = ? AND name = ?")
+        .get(turnId, t.kind, t.namespace, t.name);
+      if (known) return known.id;
+      const { lastInsertRowid } = this.db
+        .query("INSERT INTO approvals (turn_id, kind, namespace, name) VALUES (?, ?, ?, ?)")
+        .run(turnId, t.kind, t.namespace, t.name);
+      const id = Number(lastInsertRowid);
+      this.db.query("INSERT INTO posts (session_id, text, approval_id) SELECT session_id, ?, ? FROM turns WHERE id = ?").run(text, id, turnId);
+      return id;
+    })();
+  }
+
+  approval(id: number): ApprovalState {
+    return this.db.query<{ state: ApprovalState }, [number]>("SELECT state FROM approvals WHERE id = ?").get(id)!.state;
+  }
+
+  // Records the owner's answer and returns whether it counted. One to a
+  // request already answered, expired or of an ended turn does not.
+  decideApproval(id: number, approved: boolean): boolean {
+    const { changes } = this.db
+      .query("UPDATE approvals SET state = ?, decided_at = ? WHERE id = ? AND state = 'pending' AND EXISTS (SELECT 1 FROM turns WHERE id = turn_id AND ended IS NULL)")
+      .run(approved ? "approved" : "denied", this.now().getTime(), id);
+    return changes === 1;
+  }
+
+  // Ends the wait for an answer. One that came just before stands.
+  expireApproval(id: number): ApprovalState {
+    this.db.query("UPDATE approvals SET state = 'expired' WHERE id = ? AND state = 'pending'").run(id);
+    return this.approval(id);
+  }
+
+  // Whether a button on the request would still count.
+  approvalOpen(id: number): boolean {
+    return (
+      this.db
+        .query("SELECT 1 FROM approvals a JOIN turns t ON t.id = a.turn_id WHERE a.id = ? AND a.state = 'pending' AND t.ended IS NULL")
+        .get(id) !== null
+    );
+  }
+
+  // Commits an approved write before its API call and uses its approval up.
+  // Null when the approval does not cover exactly this action of this turn, was
+  // used, or belongs to a turn that ended.
+  beginApprovedWrite(turnId: number, t: StopTarget, undo: string | null, approvalId: number): number | null {
+    return this.db.transaction(() => {
+      const { changes } = this.db
+        .query(
+          `UPDATE approvals SET state = 'used' WHERE id = ? AND state = 'approved' AND turn_id = ? AND kind = ? AND namespace = ? AND name = ?
+           AND EXISTS (SELECT 1 FROM turns WHERE id = turn_id AND ended IS NULL)`,
+        )
+        .run(approvalId, turnId, t.kind, t.namespace, t.name);
+      return changes === 1 ? this.insertWrite(turnId, t, undo, approvalId, null) : null;
+    })();
+  }
+
+  // Commits an autonomous stop before its API call, with the post that tells
+  // the owner. Null when the turn ended or already stopped something on its
+  // own, or while an earlier stop holds the threat.
+  beginAutonomousWrite(turnId: number, t: StopTarget, undo: string | null, threat: string, post: string): number | null {
+    return this.db.transaction(() => {
+      const pending = this.db.query("SELECT 1 FROM turns WHERE id = ? AND ended IS NULL").get(turnId);
+      const taken = this.db.query("SELECT 1 FROM writes WHERE (threat = ? AND held = 1) OR (turn_id = ? AND threat IS NOT NULL)").get(threat, turnId);
+      if (!pending || taken) return null;
+      const id = this.insertWrite(turnId, t, undo, null, threat);
+      this.db.query("INSERT INTO posts (session_id, text) SELECT session_id, ? FROM turns WHERE id = ?").run(post, turnId);
+      return id;
+    })();
+  }
+
+  private insertWrite(turnId: number, t: StopTarget, undo: string | null, approvalId: number | null, threat: string | null): number {
+    const { lastInsertRowid } = this.db
+      .query("INSERT INTO writes (turn_id, kind, namespace, name, undo, approval_id, threat, held, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(turnId, t.kind, t.namespace, t.name, undo, approvalId, threat, threat === null ? 0 : 1, this.now().getTime());
+    return Number(lastInsertRowid);
+  }
+
+  // A refused write changed nothing, so it holds no threat.
+  endWrite(id: number, state: "done" | "refused") {
+    this.db.query("UPDATE writes SET state = ?1, held = CASE WHEN ?1 = 'refused' THEN 0 ELSE held END WHERE id = ?2").run(state, id);
+  }
+
+  // The owner answered in the session's thread, so its threats may see another
+  // autonomous stop.
+  releaseThreats(sessionId: number) {
+    this.db.query("UPDATE writes SET held = 0 WHERE turn_id IN (SELECT id FROM turns WHERE session_id = ?)").run(sessionId);
+  }
+
+  // Oldest first, as sessionWrites.
+  turnWrites(turnId: number): Write[] {
+    return this.db.query<Write, [number]>("SELECT id, kind, namespace, name, undo, threat, state, at FROM writes WHERE turn_id = ? ORDER BY id").all(turnId);
+  }
+
+  sessionWrites(sessionId: number): Write[] {
+    return this.db
+      .query<Write, [number]>(
+        `SELECT w.id, w.kind, w.namespace, w.name, w.undo, w.threat, w.state, w.at
+         FROM writes w JOIN turns t ON t.id = w.turn_id WHERE t.session_id = ? ORDER BY w.id`,
+      )
+      .all(sessionId);
   }
 
   // Queues a channel post the first time key is seen.
@@ -285,7 +471,7 @@ export class Store {
   nextPost(): Post | null {
     return this.db
       .query<Post, []>(
-        "SELECT id, session_id AS sessionId, text, sent_chunks AS sentChunks FROM posts WHERE state IS NULL ORDER BY id LIMIT 1",
+        "SELECT id, session_id AS sessionId, text, sent_chunks AS sentChunks, approval_id AS approvalId FROM posts WHERE state IS NULL ORDER BY id LIMIT 1",
       )
       .get();
   }

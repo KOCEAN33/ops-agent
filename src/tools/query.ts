@@ -77,6 +77,19 @@ export async function sourcesReady(d: { prometheusUrl: string | null; lokiUrl: s
   }
 }
 
+// Runs an instant query that code, not the model, decides on. Thanos Query
+// answers with what it has when a store behind it is down unless told not to,
+// so a partial answer is an error here.
+export async function wholeQuery(url: string, query: string, now: Date, signal: AbortSignal): Promise<{ resultType: string; result: unknown }> {
+  const params = new URLSearchParams({ query, time: String(now.getTime() / 1000), partial_response: "false" });
+  const res = await fetch(`${url}/api/v1/query?${params}`, { signal });
+  if (!res.ok) throw new Error(`the metrics store answered ${res.status}`);
+  const body = (await res.json()) as { status: string; data?: { resultType: string; result: unknown }; warnings?: string[] };
+  if (body.status !== "success" || !body.data) throw new Error("the metrics store sent no result");
+  if (body.warnings?.length) throw new Error(`the metrics store answered in part: ${body.warnings[0]}`);
+  return body.data;
+}
+
 type Sample = [number | string, string, { structuredMetadata?: Record<string, string> }?];
 interface Series {
   metric?: Record<string, string>;

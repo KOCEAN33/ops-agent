@@ -3,14 +3,15 @@ import { timingSafeEqual } from "node:crypto";
 import { readInstructions, runTurn, type AgentDeps } from "./agent/turn";
 import { parseWebhook } from "./alert";
 import { Metrics } from "./metrics";
-import { connect, onMessage, Outbox, whileTyping } from "./owner/discord";
+import { connect, onMessage, onPress, Outbox, whileTyping } from "./owner/discord";
 import { loadConfig, settingsFromYaml, type Config } from "./config";
 import { githubApp } from "./github";
 import { gitopsHistoryTools, gitopsTools } from "./tools/gitops";
 import { githubApi, IssueQueue, issueSummaryTool } from "./owner/issues";
-import { kubeTools } from "./tools/kube";
+import { kubeTools, type KubeConn } from "./tools/kube";
 import { lokiTools, promTools, sourcesReady } from "./tools/query";
 import { sessionTools } from "./tools/sessions";
+import { stopgapTools } from "./tools/stopgap";
 import { TurnQueue } from "./queue";
 import { seedSpend } from "./seed";
 import { Store } from "./store";
@@ -88,9 +89,22 @@ const ISSUE_POLL_MS = 10_000;
 // reads every open session's issue.
 const ISSUE_WATCH_MS = 5 * 60_000;
 
+// The owner's time to press a button. The turn holds its slot meanwhile, and
+// the wait shares STEP_TIMEOUT_MS with the model call before it.
+const APPROVAL_WAIT_MS = 5 * 60_000;
+const APPROVAL_POLL_MS = 500;
+
 const GITHUB_API = "https://api.github.com";
 
 const SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount";
+
+async function kubeConn(k: NonNullable<Config["kube"]>): Promise<KubeConn> {
+  return {
+    url: k.url,
+    token: async () => (k.serviceAccount ? (await Bun.file(`${SERVICE_ACCOUNT}/token`).text()).trim() : null),
+    ca: k.serviceAccount ? await Bun.file(`${SERVICE_ACCOUNT}/ca.crt`).text() : undefined,
+  };
+}
 
 async function readTools(c: Config, store: Store, now: () => Date): Promise<Record<string, ReadTool>> {
   const k = c.kube;
@@ -99,15 +113,7 @@ async function readTools(c: Config, store: Store, now: () => Date): Promise<Reco
   // hand-off queued while issues are off keeps the model's choice.
   const names = c.gitopsRepos.map((r) => r.split("/")[1]!) as [string, ...string[]];
   return {
-    ...(k &&
-      kubeTools(
-        {
-          url: k.url,
-          token: async () => (k.serviceAccount ? (await Bun.file(`${SERVICE_ACCOUNT}/token`).text()).trim() : null),
-          ca: k.serviceAccount ? await Bun.file(`${SERVICE_ACCOUNT}/ca.crt`).text() : undefined,
-        },
-        c.kubeKinds,
-      )),
+    ...(k && kubeTools(await kubeConn(k), c.kubeKinds)),
     ...(c.prometheusUrl && promTools({ url: c.prometheusUrl, now })),
     ...(c.lokiUrl && lokiTools({ url: c.lokiUrl, now })),
     ...(c.gitopsDir && gitopsTools(c.gitopsDir, names)),
@@ -124,6 +130,7 @@ if (import.meta.main) {
   const config = loadConfig({ ...((await local.exists()) ? settingsFromYaml(await local.text()) : {}), ...process.env });
   const store = new Store(config.dbPath);
   const now = () => new Date();
+  const s = config.stopgaps;
   const agent: AgentDeps = {
     model: anthropic(config.model),
     price: config.price,
@@ -143,15 +150,36 @@ if (import.meta.main) {
     },
     now,
     tools: await readTools(config, store, now),
+    ...(s && {
+      stopgaps: stopgapTools({
+        store,
+        // Config fails the start when the stopgaps are on without it.
+        kube: await kubeConn(config.kube!),
+        namespaces: s.namespaces,
+        label: s.label,
+        threat: config.prometheusUrl ? { url: config.prometheusUrl, now, storage: s.storage } : null,
+        autonomous: s.autonomous,
+        approvals: config.discord !== null,
+        waitMs: APPROVAL_WAIT_MS,
+        pollMs: APPROVAL_POLL_MS,
+      }),
+    }),
     stepTimeoutMs: STEP_TIMEOUT_MS,
     compaction: COMPACTION,
     metrics: new Metrics(),
   };
-  console.log(JSON.stringify({ msg: "tools", tools: Object.keys(agent.tools) }));
+  const toolNames = Object.keys({ ...agent.tools, ...agent.stopgaps?.(0) });
+  console.log(JSON.stringify({ msg: "tools", tools: toolNames }));
 
   const d = config.discord;
   // The gateway queues replies through the queue made below.
-  const api = d && connect(d.token, (m) => onMessage({ store, ownerId: d.ownerId, kick: () => queue.kick() }, m));
+  const api =
+    d &&
+    connect(
+      d.token,
+      (m) => onMessage({ store, ownerId: d.ownerId, kick: () => queue.kick() }, m),
+      (p) => onPress({ store, ownerId: d.ownerId }, p),
+    );
   const queue = new TurnQueue({
     store,
     // A session's first turn has no thread yet to show typing in. A turn the
@@ -212,7 +240,7 @@ if (import.meta.main) {
     agent.metrics.spendRefunded.inc(model, 0);
     for (const end of ["done", "steps", "budget", "repeated-calls", "failed-calls", "monthly-cap", "failed"] as const) agent.metrics.turns.inc({ end }, 0);
     for (const m of [model, ...(agent.fallback ? [{ model: agent.fallback.model }] : [])]) agent.metrics.refusals.inc(m, 0);
-    for (const tool of Object.keys(agent.tools)) agent.metrics.toolCalls.inc({ tool }, 0);
+    for (const tool of toolNames) agent.metrics.toolCalls.inc({ tool }, 0);
     const m = Bun.serve({ port: config.metricsPort, fetch: metricsHandler(agent.metrics) });
     console.log(`metrics on ${m.url}`);
   }

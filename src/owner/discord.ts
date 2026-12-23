@@ -1,4 +1,16 @@
-import { Client, GatewayDispatchEvents, GatewayIntentBits, MessageFlags, RESTJSONErrorCodes, ThreadAutoArchiveDuration } from "@discordjs/core";
+import {
+  ButtonStyle,
+  Client,
+  ComponentType,
+  GatewayDispatchEvents,
+  GatewayIntentBits,
+  InteractionType,
+  MessageFlags,
+  RESTJSONErrorCodes,
+  ThreadAutoArchiveDuration,
+  type APIActionRowComponent,
+  type APIButtonComponent,
+} from "@discordjs/core";
 import { DiscordAPIError, REST } from "@discordjs/rest";
 import { WebSocketManager, WebSocketShardEvents } from "@discordjs/ws";
 import { clean } from "./links";
@@ -9,6 +21,7 @@ export interface Message {
   content: string;
   flags: number;
   allowed_mentions: { parse: [] };
+  components?: APIActionRowComponent<APIButtonComponent>[];
 }
 
 export interface DiscordApi {
@@ -40,6 +53,15 @@ const TYPING_EVERY_MS = 8_000;
 // the text pings anyone.
 function message(content: string): Message {
   return { content, flags: MessageFlags.SuppressEmbeds, allowed_mentions: { parse: [] } };
+}
+
+// The buttons of an approval request. Their IDs name the approval, which the
+// store binds to its one action, so nothing about the action comes back from
+// Discord.
+function buttons(approvalId: number): APIActionRowComponent<APIButtonComponent>[] {
+  const button = (style: ButtonStyle.Danger | ButtonStyle.Secondary, label: string, answer: string) =>
+    ({ type: ComponentType.Button, style, label, custom_id: `${answer}:${approvalId}` }) as const;
+  return [{ type: ComponentType.ActionRow, components: [button(ButtonStyle.Danger, notices.approve, "approve"), button(ButtonStyle.Secondary, notices.deny, "deny")] }];
 }
 
 // Splits at the last line break that fits, or mid-line when none does.
@@ -77,10 +99,16 @@ export class Outbox {
     try {
       for (let post = this.d.store.nextPost(); post; post = this.d.store.nextPost()) {
         try {
+          // An outage can outlast the wait, and its button would do nothing.
+          if (post.approvalId !== null && !this.d.store.approvalOpen(post.approvalId)) {
+            this.d.store.postDropped(post.id);
+            continue;
+          }
           await this.deliver(post);
           this.d.store.postSent(post.id);
           const ended = post.sessionId !== null && (this.d.store.firingCount(post.sessionId) === 0 || this.d.store.isClosed(post.sessionId));
-          if (ended) await this.archive(post.sessionId!);
+          // An archived thread hides the request while the turn waits for it.
+          if (ended && post.approvalId === null) await this.archive(post.sessionId!);
         } catch (e) {
           console.error(JSON.stringify({ msg: "discord post failed", postId: post.id, error: String(e) }));
           // A lost thread is replaced by a new one. A lost channel is a
@@ -102,7 +130,8 @@ export class Outbox {
     const channel = post.sessionId === null ? this.d.channelId : await this.thread(post.sessionId);
     const parts = chunks(clean(post.text, this.d.linkHosts));
     for (let i = post.sentChunks; i < parts.length; i++) {
-      await this.d.api.send(channel, message(parts[i]!));
+      const last = i === parts.length - 1;
+      await this.d.api.send(channel, { ...message(parts[i]!), ...(last && post.approvalId !== null && { components: buttons(post.approvalId) }) });
       this.d.store.postProgress(post.id, i + 1);
     }
   }
@@ -164,12 +193,30 @@ export function onMessage(d: ReplyDeps, m: { channelId: string; authorId: string
   if (m.authorId !== d.ownerId || !m.content.trim()) return;
   const sessionId = d.store.sessionForThread(m.channelId);
   if (sessionId === null) return;
+  d.store.releaseThreats(sessionId);
   if (d.store.isClosed(sessionId)) {
     d.store.queuePost(sessionId, notices.replyToClosed);
     return;
   }
   d.store.addTurn(sessionId, `The owner replied in this alert's Discord thread:\n\n${m.content}`);
   d.kick();
+}
+
+export interface Press {
+  userId: string | undefined;
+  customId: string;
+  // The text of the message that holds the button.
+  content: string;
+}
+
+// Records the owner's button press and returns the text that replaces the
+// request, or null for a press that is not the owner's, which does nothing.
+export function onPress(d: Pick<ReplyDeps, "store" | "ownerId">, p: Press): string | null {
+  const [, answer, id] = /^(approve|deny):(\d+)$/.exec(p.customId) ?? [];
+  if (p.userId !== d.ownerId || !answer) return null;
+  const approved = answer === "approve";
+  const counted = d.store.decideApproval(Number(id), approved);
+  return `${p.content}\n\n${!counted ? notices.approvalVoid : approved ? notices.approved : notices.denied}`;
 }
 
 // Wait between gateway connection attempts.
@@ -179,7 +226,11 @@ const GATEWAY_RETRY_MS = 30_000;
 // background, retrying, so a Discord outage at start never holds back the
 // webhook. Replies arrive over the gateway, so nothing outside the cluster
 // connects in.
-export function connect(token: string, onMessage: (m: { channelId: string; authorId: string; content: string }) => void): DiscordApi {
+export function connect(
+  token: string,
+  onMessage: (m: { channelId: string; authorId: string; content: string }) => void,
+  onPress: (p: Press) => string | null,
+): DiscordApi {
   const rest = new REST({ version: "10" }).setToken(token);
   const gateway = new WebSocketManager({
     token,
@@ -192,6 +243,16 @@ export function connect(token: string, onMessage: (m: { channelId: string; autho
   client.on(GatewayDispatchEvents.MessageCreate, ({ data }) =>
     onMessage({ channelId: data.channel_id, authorId: data.author.id, content: data.content }),
   );
+  client.on(GatewayDispatchEvents.InteractionCreate, ({ data: i }) => {
+    if (i.type !== InteractionType.MessageComponent) return;
+    // A press in a server carries the member, and one in a direct message the user.
+    const text = onPress({ userId: (i.member?.user ?? i.user)?.id, customId: i.data.custom_id, content: i.message.content });
+    if (text === null) return;
+    // The answer is stored by now, so a failed update only leaves the buttons.
+    client.api.interactions
+      .updateMessage(i.id, i.token, { ...message(text), components: [] })
+      .catch((e) => console.error(JSON.stringify({ msg: "discord button update failed", error: String(e) })));
+  });
   gateway.on(WebSocketShardEvents.Error, (e) => console.error(JSON.stringify({ msg: "discord gateway error", error: String(e) })));
   // Once connected, @discordjs/ws reconnects by itself.
   const open = (): Promise<void> =>

@@ -30,6 +30,19 @@ extraReadKinds: []
 #   - { group: cert-manager.io, version: v1, resource: certificates }
 #   - { group: cert-manager.io, version: v1, resource: clusterissuers, clusterScoped: true }
 
+# The stopgap tools. Local writes go out with kubeApiUrl's own identity, which
+# the chart's admission policy does not hold, so leave enabled false against a
+# real cluster.
+stoppable:
+  enabled: false
+  namespaces: []
+  # The label <labelDomain>/stoppable: "true" opts a workload into an
+  # autonomous stop.
+  labelDomain: ""
+  autonomous: false
+  # Shared storage for the threat test, as in chart/values.yaml.
+  storage: []
+
 # Hosts whose links survive in posts and issues. Every other link is removed.
 # Which hosts belong here: Threat model in docs/design.md.
 linkAllowlist: []

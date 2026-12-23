@@ -61,13 +61,36 @@ clusterRbac:
 # Hosts whose links survive in Discord posts and issues.
 linkAllowlist: []
 
-# The namespaces a stopgap may act in, and the domain of the label that opts a
-# workload in them into an autonomous stop, as in <labelDomain>/stoppable. Never
-# list a namespace that stores data for others or runs the platform, nor the
-# release's own or kube-system, which the chart refuses.
+# The stopgaps, off by default.
 stoppable:
+  # Turns the stopgap tools on, with a Role and RoleBinding in each namespace
+  # and the admission policy that holds their verbs to the stopgaps. Every stop
+  # waits for the owner's button unless autonomous is set, so it needs discord.
+  enabled: false
+  # The namespaces a stopgap may act in. Never list one that stores data for
+  # others or runs the platform, nor the release's own or kube-system, which
+  # the chart refuses.
   namespaces: []
+  # The label <labelDomain>/stoppable: "true" opts a workload in them into an
+  # autonomous stop.
   labelDomain: ""
+  # With clusterRbac off the chart cannot render the policy. Set this only once
+  # the same policy and binding are installed outside the release, since
+  # without them the Roles let the agent run any pod in these namespaces.
+  policyInstalled: false
+  # Lets a cluster-wide threat stop a labeled workload without approval. The
+  # threat test trusts the metrics store, so set it only once applications can
+  # write no series into it: no push path, and honor_labels denied on their
+  # scrapes. Off, the tool still measures each workload's share.
+  autonomous: false
+  # Storage several applications fill together, for the threat test. used and
+  # size are PromQL that answer one series in bytes, from node-exporter or the
+  # kubelet, and storageClasses name the volumes on it.
+  storage: []
+  #  - name: pool
+  #    used: node_filesystem_size_bytes{mountpoint="/pool"} - node_filesystem_avail_bytes{mountpoint="/pool"}
+  #    size: node_filesystem_size_bytes{mountpoint="/pool"}
+  #    storageClasses: [example-ssd]
 
 # Both set turn the Discord bot on. Quote every ID: Helm reads a bare number as
 # a float, so the chart refuses one.

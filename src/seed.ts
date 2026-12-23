@@ -1,5 +1,6 @@
 import type { Store } from "./store";
 import { notices } from "./owner/notices";
+import { wholeQuery } from "./tools/query";
 
 // A new SQLite file that no restore filled would restart the month's spend at
 // zero. The agent's spend counters outlive the file in the metrics store, so a
@@ -25,19 +26,10 @@ type Matrix = { metric: Record<string, string>; values: [number, string][] }[];
 
 async function samples(d: SeedDeps, metric: string, since: number): Promise<Matrix> {
   const range = Math.ceil(d.now.getTime() / 1000 - since) + LOOKBACK_S;
-  // Thanos Query answers with what it has when a store behind it is down,
-  // which would seed a few hours of the month, unless told not to.
-  const query = new URLSearchParams({
-    query: `${metric}{job="${d.job}"}[${range}s]`,
-    time: String(d.now.getTime() / 1000),
-    partial_response: "false",
-  });
-  const res = await fetch(`${d.url}/api/v1/query?${query}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`the metrics store answered ${res.status}`);
-  const body = (await res.json()) as { status: string; data?: { resultType: string; result: Matrix }; warnings?: string[] };
-  if (body.status !== "success" || body.data?.resultType !== "matrix") throw new Error("the metrics store sent no matrix");
-  if (body.warnings?.length) throw new Error(`the metrics store answered in part: ${body.warnings[0]}`);
-  return body.data.result;
+  // A partial answer would seed a few hours of the month.
+  const data = await wholeQuery(d.url, `${metric}{job="${d.job}"}[${range}s]`, d.now, AbortSignal.timeout(TIMEOUT_MS));
+  if (data.resultType !== "matrix") throw new Error("the metrics store sent no matrix");
+  return data.result as Matrix;
 }
 
 // A series' rise since the month began, or null when a sample is no value a

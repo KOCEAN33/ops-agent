@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../src/config";
 import { Metrics } from "../src/metrics";
 
 const CHART = join(import.meta.dir, "..", "chart");
@@ -329,4 +330,69 @@ test.skipIf(!helm)("the chart refuses an extra read kind that RBAC would read as
 test.skipIf(!helm)("with clusterRbac off, the chart still refuses an extra read kind in the core group", () => {
   const { error } = render({ ...example, clusterRbac: { enabled: false }, extraReadKinds: [{ group: "", version: "v1", resource: "secrets" }] });
   expect(error).toContain("extraReadKinds");
+});
+
+const stoppable = { enabled: true, namespaces: ["example-app", "example-other"], labelDomain: "example.com" };
+
+test.skipIf(!helm)("listed namespaces alone grant no write: the stopgaps' bindings come only with stoppable.enabled", () => {
+  const { docs, error } = render({ ...example, stoppable: { ...stoppable, enabled: false } });
+  expect(error).toBe("");
+  expect(docs.filter((d) => /^(Role|RoleBinding|ValidatingAdmissionPolicy.*)$/.test(d.kind))).toEqual([]);
+  const env = one(docs, "Deployment").spec.template.spec.containers[0].env as { name: string }[];
+  expect(env.map((e) => e.name)).not.toContain("STOPGAPS_ENABLED");
+});
+
+test.skipIf(!helm)("each stoppable namespace binds the ServiceAccount to the stopgaps' verbs, under a policy that denies it the rest", () => {
+  const { docs } = render({ ...example, stoppable });
+  const sa = { kind: "ServiceAccount", name: one(docs, "ServiceAccount").metadata.name, namespace: "default" };
+  const roles = docs.filter((d) => d.kind === "Role");
+  const bindings = docs.filter((d) => d.kind === "RoleBinding");
+  expect(roles.map((r: any) => r.metadata.namespace)).toEqual(stoppable.namespaces);
+  expect(bindings.map((b: any) => b.metadata.namespace)).toEqual(stoppable.namespaces);
+  for (const r of roles) {
+    expect(r.rules).toEqual([
+      { apiGroups: ["apps"], resources: ["deployments/scale", "statefulsets/scale"], verbs: ["patch"] },
+      { apiGroups: ["batch"], resources: ["cronjobs"], verbs: ["patch"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
+    ]);
+  }
+  for (const b of bindings) {
+    expect(b.subjects).toEqual([sa]);
+    expect(b.roleRef).toMatchObject({ kind: "Role", name: roles[0]!.metadata.name });
+  }
+  const policy = one(docs, "ValidatingAdmissionPolicy");
+  expect(policy.spec.failurePolicy).toBe("Fail");
+  expect(policy.spec.matchConditions.map((m: any) => m.expression)).toEqual([`request.userInfo.username == 'system:serviceaccount:default:${sa.name}'`]);
+  // A resource the Roles grant and the policy does not match would be unheld.
+  const held = policy.spec.matchConstraints.resourceRules.flatMap((r: any) => r.resources);
+  for (const resource of roles[0]!.rules.flatMap((r: any) => r.resources)) expect(held).toContain(resource);
+  expect(one(docs, "ValidatingAdmissionPolicyBinding").spec).toEqual({ policyName: policy.metadata.name, validationActions: ["Deny"] });
+});
+
+test.skipIf(!helm)("with clusterRbac off, the stopgaps render only once the policy is said to be installed", () => {
+  const off = { ...example, clusterRbac: { enabled: false } };
+  const refused = render({ ...off, stoppable });
+  expect(refused.docs).toEqual([]);
+  expect(refused.error).toContain("policyInstalled");
+  const { docs } = render({ ...off, stoppable: { ...stoppable, policyInstalled: true } });
+  expect(docs.filter((d) => d.kind === "RoleBinding")).toHaveLength(2);
+  expect(docs.filter((d) => d.kind.startsWith("ValidatingAdmissionPolicy"))).toEqual([]);
+});
+
+test.skipIf(!helm)("the stopgap settings the chart renders start the agent", () => {
+  const storage = [{ name: "pool", used: "used_bytes", size: "size_bytes", storageClasses: ["example-ssd"] }];
+  const { docs } = render({ ...example, stoppable: { ...stoppable, autonomous: true, storage } });
+  const set = Object.fromEntries(one(docs, "Deployment").spec.template.spec.containers[0].env.flatMap((e: any) => (e.value === undefined ? [] : [[e.name, e.value]])));
+  const secret = { ANTHROPIC_API_KEY: "k", WEBHOOK_TOKEN: "t", DISCORD_BOT_TOKEN: "d", GITHUB_APP_KEY: "g" };
+  expect(loadConfig({ ...set, ...secret, KUBERNETES_SERVICE_HOST: "10.0.0.1" }).stopgaps).toEqual({
+    namespaces: stoppable.namespaces,
+    label: "example.com/stoppable",
+    autonomous: true,
+    storage,
+  });
+});
+
+test.skipIf(!helm)("stopgaps without a namespace, and autonomous stops without a label domain, fail the render", () => {
+  expect(render({ ...example, stoppable: { enabled: true } }).error).toContain("stoppable.namespaces");
+  expect(render({ ...example, stoppable: { ...stoppable, labelDomain: "", autonomous: true } }).error).toContain("labelDomain");
 });

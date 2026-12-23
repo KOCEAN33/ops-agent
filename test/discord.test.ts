@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { onMessage, Outbox, Refused, UnknownChannel, whileTyping, type DiscordApi, type Message } from "../src/owner/discord";
+import { onMessage, onPress, Outbox, Refused, UnknownChannel, whileTyping, type DiscordApi, type Message } from "../src/owner/discord";
 import { Store } from "../src/store";
 
 const CHANNEL = "100";
@@ -371,4 +371,66 @@ test("whileTyping ignores a failed typing call and passes the work's failure thr
   const api = { openThread: async () => "", send: async () => "", archive: async () => {}, typing: async () => { throw new Refused("missing access"); } } satisfies DiscordApi;
   expect(await whileTyping(api, "thread-1", () => Bun.sleep(30).then(() => "answer"), 10)).toBe("answer");
   expect(whileTyping(api, "thread-1", () => Promise.reject(new Error("model down")), 10)).rejects.toThrow("model down");
+});
+
+const target = { kind: "deployments", namespace: "example-app", name: "web" } as const;
+function request(store: Store) {
+  const { sessionId, turnId } = store.noteFiring(key, [String(fingerprint++)], "alert");
+  return { sessionId, turnId: turnId!, id: store.requestApproval(turnId!, target, "stop web?") };
+}
+
+test("an approval request carries an approve and a deny button that name it, and its thread stays open", async () => {
+  const { store, outbox, sent, archived } = setup();
+  const { sessionId, id } = request(store);
+  // The group resolves while the turn waits.
+  store.noteFiring(key, [], "resolved");
+  await outbox.flush();
+  const buttons = sent.at(-1)!.message.components![0]!.components as { custom_id: string }[];
+  expect(buttons.map((b) => b.custom_id)).toEqual([`approve:${id}`, `deny:${id}`]);
+  expect(sent[0]!.message.components).toBeUndefined();
+  expect(store.firingCount(sessionId)).toBe(0);
+  expect(archived).toEqual([]);
+});
+
+test("a request whose turn ended before Discord took it is dropped, and the posts after it go out", async () => {
+  const { store, outbox, inThreads } = setup();
+  const { turnId } = request(store);
+  store.endTurn(turnId, "done", [], "answer");
+  await outbox.flush();
+  expect(inThreads().map(([, text]) => text)).toEqual(["answer"]);
+});
+
+test("only the owner's press decides, once", () => {
+  const { store } = setup();
+  const { id } = request(store);
+  const press = (userId: string | undefined, answer: string) => onPress({ store, ownerId: OWNER }, { userId, customId: `${answer}:${id}`, content: "stop web?" });
+  expect(press("999", "approve")).toBeNull();
+  expect(press(undefined, "approve")).toBeNull();
+  expect(store.approval(id)).toBe("pending");
+  expect(press(OWNER, "deny")).toContain("거부했습니다");
+  expect(press(OWNER, "approve")).toContain("무효");
+  expect(store.approval(id)).toBe("denied");
+});
+
+test("the owner's reply frees the threat its thread's stop holds, a closed session's thread included", () => {
+  for (const close of [false, true]) {
+    const { store } = setup();
+    const first = store.noteFiring(key, ["a"], "alert");
+    store.setStarter(first.sessionId, "m1");
+    store.setThread(first.sessionId, "t1");
+    const stop = (turnId: number) => store.beginAutonomousWrite(turnId, target, null, "node/node-1", "stopping");
+    expect(stop(first.turnId!)).not.toBeNull();
+    if (close) {
+      store.endTurn(first.turnId!, "done", [], "answer");
+      store.issueWriteEnded(store.nextIssueWrite()!.id, "sent");
+      expect(store.closeSession(first.sessionId)).toBe(true);
+    }
+    const other = store.noteFiring({ alertname: "Other", namespace: null }, ["b"], "alert");
+    expect(stop(other.turnId!)).toBeNull();
+    const reply = (authorId: string) => onMessage({ store, ownerId: OWNER, kick: () => {} }, { channelId: "t1", authorId, content: "ok" });
+    reply("999");
+    expect(stop(other.turnId!)).toBeNull();
+    reply(OWNER);
+    expect(stop(other.turnId!)).not.toBeNull();
+  }
 });

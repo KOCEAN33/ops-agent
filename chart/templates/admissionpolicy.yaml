@@ -1,0 +1,91 @@
+{{- $fullname := include "ops-agent.fullname" . -}}
+{{- if .Values.stoppable.enabled }}
+{{- if not .Values.stoppable.namespaces }}
+{{- fail "stoppable.enabled needs stoppable.namespaces" }}
+{{- end }}
+{{- if and (not .Values.clusterRbac.enabled) (not .Values.stoppable.policyInstalled) }}
+{{- fail "stoppable.enabled with clusterRbac off needs this chart's ValidatingAdmissionPolicy and its binding installed outside the release first: render them with clusterRbac on, install them, then set stoppable.policyInstalled" }}
+{{- end }}
+{{- if and .Values.stoppable.autonomous (not (and .Values.stoppable.labelDomain .Values.prometheusUrl)) }}
+{{- fail "stoppable.autonomous needs stoppable.labelDomain and prometheusUrl" }}
+{{- end }}
+{{- if .Values.clusterRbac.enabled }}
+# Holds the agent's ServiceAccount to the three stopgaps, since its RBAC verbs
+# reach further: a scale can raise replicas, a CronJob patch can run any pod in
+# the namespace, and a pod delete can remove one that nothing restores.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $fullname }}-stopgap
+  # Before the Roles whose verbs it limits.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    {{- include "ops-agent.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [deployments, deployments/scale, statefulsets, statefulsets/scale]
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [cronjobs]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [pods]
+  matchConditions:
+    - name: ops-agent
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $fullname }}'
+  variables:
+    # What the API server itself changes on an update.
+    - name: serverSet
+      expression: "['managedFields', 'generation', 'resourceVersion']"
+  validations:
+    - expression: >-
+        (request.operation == 'UPDATE' && request.resource.resource in ['deployments', 'statefulsets'] && request.subResource == 'scale') ||
+        (request.operation == 'UPDATE' && request.resource.resource == 'cronjobs') ||
+        (request.operation == 'DELETE' && request.resource.resource == 'pods')
+      message: ops-agent may only scale to zero, suspend a CronJob or delete a pod.
+    # A Scale at zero leaves the field out.
+    - expression: >-
+        request.subResource != 'scale' || !has(object.spec) || !has(object.spec.replicas) || object.spec.replicas == 0
+      message: ops-agent may only scale to zero.
+    - expression: >-
+        request.operation != 'DELETE' ||
+        (has(oldObject.metadata.ownerReferences) &&
+        oldObject.metadata.ownerReferences.exists(r, has(r.controller) && r.controller))
+      message: ops-agent may only delete a pod whose controller replaces it.
+    - expression: >-
+        request.resource.resource != 'cronjobs' || request.operation != 'UPDATE' ||
+        (has(object.spec.suspend) && object.spec.suspend)
+      message: ops-agent may only suspend a CronJob.
+    # Compared key by key, so a field a later Kubernetes version adds is held too.
+    - expression: >-
+        request.resource.resource != 'cronjobs' || request.operation != 'UPDATE' ||
+        (dyn(object.spec).all(k, k == 'suspend' || (k in dyn(oldObject.spec) && dyn(object.spec)[k] == dyn(oldObject.spec)[k])) &&
+        dyn(oldObject.spec).all(k, k == 'suspend' || k in dyn(object.spec)))
+      message: ops-agent may change no field of a CronJob's spec but suspend.
+    - expression: >-
+        request.resource.resource != 'cronjobs' || request.operation != 'UPDATE' ||
+        (dyn(object.metadata).all(k, k in variables.serverSet || (k in dyn(oldObject.metadata) && dyn(object.metadata)[k] == dyn(oldObject.metadata)[k])) &&
+        dyn(oldObject.metadata).all(k, k in variables.serverSet || k in dyn(object.metadata)))
+      message: ops-agent may change no metadata of a CronJob.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $fullname }}-stopgap
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    {{- include "ops-agent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $fullname }}-stopgap
+  validationActions: [Deny]
+{{- end }}
+{{- end }}
