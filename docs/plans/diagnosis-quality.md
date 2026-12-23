@@ -2,9 +2,9 @@
 
 Status: doing
 
-Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach and hand-offs without a shape, not reasoning depth: the costliest turn spent 0.66 USD and the longest took 11 of 25 steps, so raising a cap changes nothing.
+Make the agent trace causes further, offer the owner alternatives for the fix, and stay easy to maintain. The numbers come from the 76 turns in the production store, whose diagnoses matched the recorded fix on all 8 closed issues that have one. What limits it is evidence it cannot reach, hand-offs without a shape, and a spend estimate that cuts long turns (9), not reasoning depth.
 
-Order: only the real alert of 9 is left. The owner deployed on the last run of 8, which stands as meeting its half of the done line (owner 91c9a1d1 2026-12-23 04:16).
+Order: 9 is next. The owner deployed on the last run of 8, which stands as meeting its half of the done line (owner 91c9a1d1 2026-12-23 04:16).
 
 Done when the eval cases of step 8 pass at least as often as before the first change, and a real alert's issue shows a recommended fix with an alternative, on the repository its cause names.
 
@@ -33,9 +33,14 @@ One case fails most, 7 of its 12 trials: its issue leaves open why the killed pr
 
 Open: `claude-sonnet-5`, the fallback of both listed Sonnet models, has no eval run. The owner's standards ask for one on each model a fallback can reach, and the owner chose to run `claude-sonnet-5-6` alone (owner b02488bd 2026-12-23 01:34).
 
-### 9. Confirm on a real alert
+### 9. Stop cutting long turns on an inflated estimate
 
-Every change here is deployed with v0.13.0, live since 2026-12-22 19:20 UTC, and no issue came from a turn since v0.12.0 at 18:06 UTC. Look for one with `gh issue list --author app/kocean-ops-agent --search 'updated:>2026-12-22T19:20:00Z'` on each repository of `gitopsRepos` in homelab-workloads `ops-agent/envs/prod.yaml`. On the first, check that the issue shows the fix section with an alternative on the repository its cause names, and that `ops_agent_turn_cache_read_tokens` of a multi-step turn is above zero. Expect cache hits within a turn, not between turns, since the system prompt ends with the issue's state.
+The done line's real alert is met: an open issue holds a recommended fix with three alternatives on the repository its cause names, and every turn of its process read over 10,000 tokens from the cache. One incident shows a gap. It raised seven alert groups at once, and the spend cap cut seven of its turns after 0.50 to 0.73 USD, with the turn cap at 5 USD. Four of the seven issues hold no fix.
+
+- **The estimate**: a turn stops once its spend plus two more calls at their worst case passes the cap. The worst case counts each UTF-8 byte of the prompt as a token at the cache-write price, for the model and its fallback. In the last cut turns it came to about 2.6 USD a call against about 0.27 USD charged, so a long session's turn ends after its first step.
+- **The lost fix**: the call that asks a cut turn for its answer allows no tool, so a turn cut before `issue_summary` hands off no fix.
+
+Bound the next call from the input tokens the last one reported plus the bytes added since, and let the closing call record the hand-off. Spend enforcement in `docs/design/shape.md` changes with it, so the owner decides first. Done when a test replays a session of that size to its answer and hand-off under the same cap, and no call can pass either cap.
 
 ### 12. Close the standards gaps
 
