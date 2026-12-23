@@ -10,4 +10,5 @@ ops-agent is the first responder for one Kubernetes cluster and its one owner. T
 
 Decisions still due. Take an Open item to the owner before building it.
 
-- None.
+- **Who runs a stopgap's undo**: `chosen.md` has the owner approve the undo in the thread, while the write boundary lets the agent only stop. As built, the issue holds the undo as a command the owner runs. An undo by button needs an admission policy that also admits restoring the recorded state.
+- **CronJobs as autonomous targets**: suspending a CronJob leaves its running Job alone, so an autonomous stop picked for that Job's memory frees nothing and still holds the threat until the owner replies. Keep CronJobs as targets, or limit autonomous stops to Deployments and StatefulSets.
