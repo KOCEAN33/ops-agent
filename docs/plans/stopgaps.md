@@ -14,6 +14,5 @@ Stops, each a question for the owner: every push to main and every commit to a G
 
 In this order. The read-only survey of the metrics store is done, and its cluster facts are in the owner's notes on observability.
 
-1. **Set `stoppable.storage`** for each shared storage, with its use and size as PromQL that names its job (`docs/design/threat-model.md`). Both pools are far below the 80% floor. Volumes without a StorageClass need a check that the class list can name them.
-2. **Set the minimum share** from the shares the tool reports under real pressure (`docs/candidates.md`, Minimum share measurement). At rest the largest stoppable namespace holds under 9% of the node's container memory, so 20% picks nothing then.
-3. **Set `stoppable.autonomous`** after the owner's yes.
+1. **Set the minimum share** from the shares the tool reports under real pressure (`docs/candidates.md`, Minimum share measurement). At rest the largest stoppable namespace holds under 9% of the node's container memory, so 20% picks nothing then. On a storage whose free space others draw on too, their growth shrinks the size and not the use, so a workload that writes little can hold most of the measured growth. Decide with the minimum whether such a storage needs a floor in bytes.
+2. **Set `stoppable.autonomous`** after the owner's yes.
