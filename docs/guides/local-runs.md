@@ -21,6 +21,7 @@ The chart tests check the policy's structure, not its CEL. After a change to `ch
 - `setup-envtest` (`sigs.k8s.io/controller-runtime/tools/setup-envtest`) downloads `etcd` and `kube-apiserver` for macOS. Start the API server with `--authorization-mode=RBAC`, a `--token-auth-file` for an admin, and `--disable-admission-plugins=ServiceAccount`.
 - Apply the chart's `rbac.yaml` and `admissionpolicy.yaml` as rendered with `stoppable.enabled`, and act with a `kubectl create token` of the agent's ServiceAccount. No controller-manager runs, so ClusterRole `view` stays empty: bind a read role by hand.
 - Send a scale as a raw PATCH to the `scale` subresource. `kubectl patch --subresource=scale` reads it first, which the Role refuses, so the policy is never asked.
+- Against the live policy, send the agent's requests with `?dryRun=All` from its own pod, through `kubectl exec` and its mounted token. A proxy that authenticates by its own identity, such as the Tailscale operator's, drops `kubectl --as`, so every probe passes as the admin.
 - The chart's ServiceAccount carries no namespace, so create it in the release namespace by hand, or `kubectl apply` puts it in the context's.
 
 ## GitOps self-heal

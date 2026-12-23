@@ -251,6 +251,8 @@ test("a stop first pauses the Application that tracks its target, the owner appr
   expect((await call).undo).toBe(`${undoScale} && ${resume("example-gitops-apps", "web-prod", "null")}`);
   expect(writes).toEqual([PAUSE, SCALE]);
   expect(text).toContain("Application `example-gitops-apps/web-prod`");
+  // The owner tells a request from a report by its first line.
+  expect(text).toStartWith("**승인 필요: 아래 버튼을 눌러 주세요.**");
 });
 
 test("a tracking ID without a namespace names an Application in Argo CD's own, and an explicit enabled comes back as it was", async () => {

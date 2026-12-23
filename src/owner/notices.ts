@@ -45,7 +45,8 @@ export const notices = {
   refused: "model의 안전 분류기가 요청을 거부해 답 없이 끝났습니다.",
   approvalRequest: (t: StopTarget, undo: string | null, application: TargetApplication, minutes: number) =>
     [
-      `임시 조치 승인 요청: ${actionOf(t)}`,
+      "**승인 필요: 아래 버튼을 눌러 주세요.** 답글로는 승인되지 않습니다.",
+      `임시 조치: ${actionOf(t)}`,
       "PVC는 그대로 둡니다.",
       ...syncOf(application),
       `되돌리기: ${undoOf(undo)}`,
