@@ -21,3 +21,13 @@ The chart tests check the policy's structure, not its CEL. After a change to `ch
 - `setup-envtest` (`sigs.k8s.io/controller-runtime/tools/setup-envtest`) downloads `etcd` and `kube-apiserver` for macOS. Start the API server with `--authorization-mode=RBAC`, a `--token-auth-file` for an admin, and `--disable-admission-plugins=ServiceAccount`.
 - Apply the chart's `rbac.yaml` and `admissionpolicy.yaml` as rendered with `stoppable.enabled`, and act with a `kubectl create token` of the agent's ServiceAccount. No controller-manager runs, so ClusterRole `view` stays empty: bind a read role by hand.
 - Send a scale as a raw PATCH to the `scale` subresource. `kubectl patch --subresource=scale` reads it first, which the Role refuses, so the policy is never asked.
+- The chart's ServiceAccount carries no namespace, so create it in the release namespace by hand, or `kubectl apply` puts it in the context's.
+
+## GitOps self-heal
+
+Whether a pause holds is Argo CD's behavior, so check it against the real controllers after a change to the pause or a new Argo CD minor. The `argocd` CLI binary of a release holds every component: `ARGOCD_BINARY_NAME=argocd-repo-server`, `argocd-application-controller` or `argocd-applicationset-controller` picks one. All three run on macOS against the API server above, with a Redis container and a `file://` git repository.
+
+- Set `ARGOCD_FAKE_IN_CLUSTER=true` with `KUBECONFIG` and `HOME` pointing into the test directory. Without `KUBECONFIG`, the in-cluster destination falls back to `~/.kube/config`, which is the real cluster.
+- `--disable-tls` on the repo-server also needs `--client-ca-path=`, and the other two then take `--repo-server-plaintext`.
+- Put a `git-verify-wrapper.sh` that exits 0 on the repo-server's `PATH`. Without it, every manifest fails with a bare `permission denied`. Seen on v3.6.6.
+- Sync one ApplicationSet with the ignore entry, one without it as the control, and one plain Application, all under a parent Application. Stop each through `stopgapTools`, change the template and the manifests in git, and watch the replicas.

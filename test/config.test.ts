@@ -201,13 +201,14 @@ const stopgaps = { ...base, MODEL: "claude-sonnet-5-6", KUBE_API_URL: "http://12
 test("the stopgaps stay off until they are enabled, whatever else is set", () => {
   const { STOPGAPS_ENABLED: _, ...rest } = stopgaps;
   expect(loadConfig(rest).stopgaps).toBeNull();
-  expect(loadConfig(stopgaps).stopgaps).toEqual({ namespaces: ["example-app", "example-other"], label: null, autonomous: false, storage: [] });
+  expect(loadConfig(stopgaps).stopgaps).toEqual({ namespaces: ["example-app", "example-other"], applicationNamespaces: [], label: null, autonomous: false, storage: [] });
 });
 
 test("stopgaps that could not work or would reach a wrong path fail the start", () => {
   const bad: [Record<string, string>, RegExp][] = [
     [{ STOPPABLE_NAMESPACES: "" }, /STOPPABLE_NAMESPACES/],
     [{ STOPPABLE_NAMESPACES: "example-app/pods" }, /STOPPABLE_NAMESPACES/],
+    [{ APPLICATION_NAMESPACES: "example-gitops,a/b" }, /APPLICATION_NAMESPACES/],
     [{ KUBE_API_URL: "" }, /Kubernetes/],
     [{ STOPGAPS_ENABLED: "yes" }, /STOPGAPS_ENABLED/],
     [{ AUTONOMOUS_STOPS: "true", PROMETHEUS_URL: "http://p" }, /STOPPABLE_LABEL_DOMAIN/],
@@ -222,6 +223,7 @@ test("config.yaml's stoppable block sets the same stopgaps as the chart's variab
 stoppable:
   enabled: true
   namespaces: [example-app]
+  applicationNamespaces: [example-gitops, example-gitops-apps]
   labelDomain: example.com
   autonomous: true
   storage:
@@ -230,6 +232,7 @@ stoppable:
   const c = loadConfig({ ...base, MODEL: "claude-sonnet-5-6", KUBE_API_URL: "http://127.0.0.1:8001", PROMETHEUS_URL: "http://p", ...settingsFromYaml(yaml) });
   expect(c.stopgaps).toEqual({
     namespaces: ["example-app"],
+    applicationNamespaces: ["example-gitops", "example-gitops-apps"],
     label: "example.com/stoppable",
     autonomous: true,
     storage: [{ name: "pool", used: "used_bytes", size: "size_bytes", storageClasses: ["ssd"] }],

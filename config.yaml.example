@@ -36,6 +36,8 @@ extraReadKinds: []
 stoppable:
   enabled: false
   namespaces: []
+  # Where Argo CD Applications live, as in chart/values.yaml.
+  applicationNamespaces: []
   # The label <labelDomain>/stoppable: "true" opts a workload into an
   # autonomous stop.
   labelDomain: ""

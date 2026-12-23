@@ -97,4 +97,38 @@ subjects:
     name: {{ $fullname }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
+{{- if .Values.clusterRbac.enabled }}
+{{- range .Values.stoppable.applicationNamespaces }}
+---
+# The pause of GitOps self-heal. The patch could also point an Application at
+# another source, and the admission policy holds it to the pause.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-pause
+  namespace: {{ . }}
+  labels:
+    {{- include "ops-agent.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-pause
+  namespace: {{ . }}
+  labels:
+    {{- include "ops-agent.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-pause
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
 {{- end }}

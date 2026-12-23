@@ -133,6 +133,10 @@ spec:
             {{- if .Values.stoppable.enabled }}
             - name: STOPGAPS_ENABLED
               value: "true"
+            {{- with .Values.stoppable.applicationNamespaces }}
+            - name: APPLICATION_NAMESPACES
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: AUTONOMOUS_STOPS
               value: {{ .Values.stoppable.autonomous | quote }}
             {{- with .Values.stoppable.storage }}

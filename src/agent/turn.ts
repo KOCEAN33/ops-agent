@@ -91,7 +91,7 @@ const refusedTurn = (summarized: boolean, writes: Write[]): ModelMessage => {
 // What the Write record holds, so a stop stays known when the turn that made it
 // left no messages, such as one dropped after its last attempt.
 function stopgapState(writes: Write[]): string {
-  const state = { done: "done", refused: "refused by the API server, so not done" };
+  const state = { done: "done", refused: "refused by the API server, so not done", paused: "refused by the API server, but its Application's automated sync stays paused" };
   const items = writes.map((w) => `${w.kind} ${w.namespace}/${w.name} (${w.state ? state[w.state] : "no answer from the API server, may have run"})`);
   return `Stopgaps it took: ${items.join("; ")}.`;
 }

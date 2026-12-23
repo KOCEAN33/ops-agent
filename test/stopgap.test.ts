@@ -51,6 +51,7 @@ function setup(over: Partial<StopgapDeps> = {}) {
     store,
     kube: { url, token: async () => null },
     namespaces: [NS],
+    applicationNamespaces: ["example-gitops", "example-gitops-apps"],
     label: "example.com/stoppable",
     threat: { url, now: () => new Date(), storage: [] },
     autonomous: true,
@@ -222,6 +223,149 @@ test("a CronJob is suspended, and a pod is deleted only with a controller and on
   ]);
 });
 
+// web as Argo CD tracks it, by an Application with this automated sync policy.
+function tracked(id: string, path: string, automated: object | undefined) {
+  objects[`/apis/apps/v1/namespaces/${NS}/deployments/web`] = deployment("web", { annotations: { "argocd.argoproj.io/tracking-id": `${id}:apps/Deployment:${NS}/web` } });
+  objects[path] = { spec: { syncPolicy: { automated } } };
+}
+const APP = "/apis/argoproj.io/v1alpha1/namespaces/example-gitops-apps/applications/web-prod";
+const PAUSE = { method: "PATCH", path: APP, body: { spec: { syncPolicy: { automated: { enabled: false } } } } };
+const SCALE = { method: "PATCH", path: `/apis/apps/v1/namespaces/${NS}/deployments/web/scale`, body: { spec: { replicas: 0 } } };
+const undoScale = "kubectl -n example-app scale deployment/web --replicas=3";
+const resume = (ns: string, app: string, enabled: string) =>
+  `kubectl -n ${ns} patch applications.argoproj.io/${app} --type merge -p '{"spec":{"syncPolicy":{"automated":{"enabled":${enabled}}}}}'`;
+
+async function approved(tools: ReturnType<typeof stopgapTools>, store: Store, turnId: number) {
+  const call = scale(tools, turnId);
+  call.catch(() => {});
+  const id = await requested(store);
+  const { text } = store.nextPost()!;
+  store.decideApproval(id, true);
+  return { call, text };
+}
+
+test("a stop first pauses the Application that tracks its target, the owner approves both, and the undo resumes it last", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { prune: true, selfHeal: true });
+  const { store, tools } = setup();
+  const { call, text } = await approved(tools, store, newTurn(store).turnId);
+  expect((await call).undo).toBe(`${undoScale} && ${resume("example-gitops-apps", "web-prod", "null")}`);
+  expect(writes).toEqual([PAUSE, SCALE]);
+  expect(text).toContain("Application `example-gitops-apps/web-prod`");
+});
+
+test("a tracking ID without a namespace names an Application in Argo CD's own, and an explicit enabled comes back as it was", async () => {
+  const path = "/apis/argoproj.io/v1alpha1/namespaces/example-gitops/applications/web";
+  tracked("web", path, { enabled: true });
+  const { store, tools } = setup();
+  const { call } = await approved(tools, store, newTurn(store).turnId);
+  expect((await call).undo).toBe(`${undoScale} && ${resume("example-gitops", "web", "true")}`);
+  expect(writes).toEqual([{ ...PAUSE, path }, SCALE]);
+});
+
+test("an Application whose automated sync is already off stays as it is, and the undo leaves it off", async () => {
+  for (const automated of [undefined, { selfHeal: true, enabled: false }]) {
+    writes = [];
+    tracked("example-gitops-apps_web-prod", APP, automated);
+    const { store, tools } = setup();
+    const { call, text } = await approved(tools, store, newTurn(store).turnId);
+    expect((await call).undo).toBe(undoScale);
+    expect(writes).toEqual([SCALE]);
+    expect(text).toContain("이미 꺼져");
+  }
+});
+
+test("a workload whose Application the agent may not pause is refused before the owner is asked", async () => {
+  tracked("example-other_web-prod", APP, { selfHeal: true });
+  const { store, tools } = setup();
+  await expect(scale(tools, newTurn(store).turnId)).rejects.toThrow("example-other");
+  expect(store.nextPost()).toBeNull();
+});
+
+test("a tracking ID copied from another object is no Application's, as Argo CD reads it", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true });
+  objects[`/apis/apps/v1/namespaces/${NS}/deployments/web`].metadata.annotations["argocd.argoproj.io/tracking-id"] = `example-gitops-apps_web-prod:apps/Deployment:${NS}/other`;
+  const { store, tools } = setup();
+  const { call } = await approved(tools, store, newTurn(store).turnId);
+  expect((await call).undo).toBe(undoScale);
+  expect(writes).toEqual([SCALE]);
+});
+
+test("a workload whose Application is gone is stopped without a pause, since nothing syncs it", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true });
+  delete objects[APP];
+  const { store, tools } = setup();
+  const { call } = await approved(tools, store, newTurn(store).turnId);
+  expect((await call).undo).toBe(undoScale);
+  expect(writes).toEqual([SCALE]);
+});
+
+test("an approval covers only the pause its request named", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true, enabled: false });
+  const { store, tools } = setup();
+  const { turnId } = newTurn(store);
+  const call = scale(tools, turnId);
+  call.catch(() => {});
+  const id = await requested(store);
+  // Someone turns the sync on while the owner reads that it stays off.
+  objects[APP] = { spec: { syncPolicy: { automated: { selfHeal: true } } } };
+  store.decideApproval(id, true);
+  await expect(call).rejects.toThrow("no longer covers");
+  expect(writes).toEqual([]);
+});
+
+test("a sync turned off while the owner decided is not paused again, and the result warns that its resume can revert the stop", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true });
+  const { store, tools } = setup();
+  const call = scale(tools, newTurn(store).turnId);
+  const id = await requested(store);
+  objects[APP] = { spec: { syncPolicy: { automated: { selfHeal: true, enabled: false } } } };
+  store.decideApproval(id, true);
+  const r = await call;
+  expect(writes).toEqual([SCALE]);
+  expect(r.undo).toBe(undoScale);
+  expect(r.warning).toContain("example-gitops-apps/web-prod");
+});
+
+test("a pod delete pauses nothing, since its controller restores it", async () => {
+  objects[`/api/v1/namespaces/${NS}/pods/web-1`] = {
+    metadata: { name: "web-1", uid: "3", annotations: { "argocd.argoproj.io/tracking-id": `web:/Pod:${NS}/web-1` }, ownerReferences: [{ kind: "ReplicaSet", name: "web", controller: true }] },
+  };
+  const { store, tools } = setup();
+  const call = tools(newTurn(store).turnId).stop_delete_pod!.run({ namespace: NS, name: "web-1" }, signal);
+  store.decideApproval(await requested(store), true);
+  await call;
+  expect(writes.map((w) => w.method)).toEqual(["DELETE"]);
+});
+
+test("a refused pause stops nothing", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true });
+  const { store, tools } = setup();
+  const { turnId, sessionId } = newTurn(store);
+  answerWrite = () => Response.json({ message: "denied by policy" }, { status: 422 });
+  const { call } = await approved(tools, store, turnId);
+  await expect(call).rejects.toThrow("refused");
+  expect(writes).toEqual([PAUSE]);
+  expect(issueBody({ symptom: "s", cause: "c" }, new Set(), "m", null, store.sessionWrites(sessionId))).toContain("임시 조치 없음");
+});
+
+test("a stop refused after its pause leaves the paused Application and its undo in the issue, and frees the threat", async () => {
+  tracked("example-gitops-apps_web-prod", APP, { selfHeal: true });
+  const { store, tools } = setup();
+  const { turnId, sessionId } = newTurn(store);
+  answerWrite = () => (writes.length === 1 ? Response.json({}) : Response.json({ message: "denied" }, { status: 403 }));
+  const { call } = await approved(tools, store, turnId);
+  await expect(call).rejects.toThrow("sync stays paused");
+  expect(writes).toEqual([PAUSE, SCALE]);
+  const body = issueBody({ symptom: "s", cause: "c" }, new Set(), "m", null, store.sessionWrites(sessionId));
+  expect(body).toContain("자동 sync만 멈췄습니다");
+  expect(body).toContain(resume("example-gitops-apps", "web-prod", "null"));
+
+  const threat = "node/node-1";
+  const id = store.beginAutonomousWrite(turnId, { ...web, name: "big" }, null, threat, "post")!;
+  store.endWrite(id, "paused");
+  expect(store.beginAutonomousWrite(newTurn(store, "Other").turnId, web, null, threat, "post")).not.toBeNull();
+});
+
 // A node under memory pressure whose containers hold 100 units: hog 60 without
 // the label, big 30 and small 10 with it.
 function pressure(big = 30) {
@@ -263,6 +407,43 @@ test("under a node threat the labeled workload with the largest share is stopped
   expect(post.text).toContain("node/node-1");
   // The workload the missing label kept out.
   expect(post.text).toContain("deployments example-app/hog");
+});
+
+test("an autonomous stop pauses the target's Application too, and its post says so", async () => {
+  pressure();
+  const big = objects[`/apis/apps/v1/namespaces/${NS}/deployments/big`];
+  big.metadata.annotations = { "argocd.argoproj.io/tracking-id": `example-gitops-apps_web-prod:apps/Deployment:${NS}/big` };
+  objects[APP] = { spec: { syncPolicy: { automated: { selfHeal: true } } } };
+  const { store, tools } = setup();
+  await threatStop(tools, newTurn(store).turnId);
+  expect(writes.map((w) => w.path)).toEqual([APP, `/apis/apps/v1/namespaces/${NS}/deployments/big/scale`]);
+  expect(store.nextPost()!.text).toContain("Application `example-gitops-apps/web-prod`");
+});
+
+test("a candidate whose Application cannot be paused is passed over for the next one, and reported", async () => {
+  pressure();
+  objects[`/apis/apps/v1/namespaces/${NS}/deployments/big`].metadata.annotations = { "argocd.argoproj.io/tracking-id": `example-other_big:apps/Deployment:${NS}/big` };
+  // Of 100 units, big holds 40 and small 30.
+  promql = (q) => {
+    if (q.includes("MemoryPressure")) return [[{ node: "node-1", condition: "MemoryPressure" }, 1]];
+    if (!q.includes("container_memory_working_set_bytes")) return [];
+    return [
+      [{ namespace: NS, pod: "hog-pod" }, 30],
+      [{ namespace: NS, pod: "big-pod" }, 40],
+      [{ namespace: NS, pod: "small-pod" }, 30],
+    ];
+  };
+  const { store, tools } = setup();
+  expect((await threatStop(tools, newTurn(store).turnId)).stopped).toBe("deployments example-app/small");
+
+  // Alone above the minimum, it leaves the shares and the reason in the report.
+  pressure();
+  objects[`/apis/apps/v1/namespaces/${NS}/deployments/big`].metadata.annotations = { "argocd.argoproj.io/tracking-id": `example-other_big:apps/Deployment:${NS}/big` };
+  const other = setup();
+  const r = await threatStop(other.tools, newTurn(other.store).turnId);
+  expect(r.stopped).toBeNull();
+  expect(r.threats[0].notStopped).toContain("example-other_big");
+  expect(r.threats[0].largest).toHaveLength(3);
 });
 
 test("a rerun after a completed autonomous stop stops nothing new", async () => {

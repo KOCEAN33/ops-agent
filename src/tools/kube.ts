@@ -84,6 +84,9 @@ async function call(c: KubeConn, path: string, signal: AbortSignal, headers: Rec
 
 const messageOf = async (res: Response) => ((await res.json().catch(() => null)) as { message?: string } | null)?.message ?? res.statusText;
 
+// The object does not exist.
+export class NotFound extends ToolError {}
+
 // The API server refused the write, so it changed nothing. Any other failure
 // of a write may have run.
 export class RefusedWrite extends Error {}
@@ -101,7 +104,7 @@ async function send(c: KubeConn, path: string, signal: AbortSignal, accept: stri
   const res = await call(c, path, signal, { accept });
   if (res.ok) return res;
   const message = await messageOf(res);
-  if (res.status === 404) throw new ToolError(`not found: ${message}`, "List the kind to find the right name or namespace.");
+  if (res.status === 404) throw new NotFound(`not found: ${message}`, "List the kind to find the right name or namespace.");
   if (res.status === 403) {
     throw new ToolError(`the agent's role cannot read this: ${message}`, "Do not retry. Read something else, or answer with what you have.");
   }

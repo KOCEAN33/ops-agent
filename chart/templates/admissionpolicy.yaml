@@ -10,9 +10,11 @@
 {{- fail "stoppable.autonomous needs stoppable.labelDomain and prometheusUrl" }}
 {{- end }}
 {{- if .Values.clusterRbac.enabled }}
-# Holds the agent's ServiceAccount to the three stopgaps, since its RBAC verbs
-# reach further: a scale can raise replicas, a CronJob patch can run any pod in
-# the namespace, and a pod delete can remove one that nothing restores.
+# Holds the agent's ServiceAccount to the three stopgaps and the pause of the
+# target's Application, since its RBAC verbs reach further: a scale can raise
+# replicas, a CronJob patch can run any pod in the namespace, a pod delete can
+# remove one that nothing restores, and an Application patch can deploy any
+# source as Argo CD, which equals cluster-admin.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -38,6 +40,10 @@ spec:
         apiVersions: ["*"]
         operations: ["*"]
         resources: [pods]
+      - apiGroups: [argoproj.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [applications]
   matchConditions:
     - name: ops-agent
       expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $fullname }}'
@@ -49,8 +55,9 @@ spec:
     - expression: >-
         (request.operation == 'UPDATE' && request.resource.resource in ['deployments', 'statefulsets'] && request.subResource == 'scale') ||
         (request.operation == 'UPDATE' && request.resource.resource == 'cronjobs') ||
-        (request.operation == 'DELETE' && request.resource.resource == 'pods')
-      message: ops-agent may only scale to zero, suspend a CronJob or delete a pod.
+        (request.operation == 'DELETE' && request.resource.resource == 'pods') ||
+        (request.operation == 'UPDATE' && request.resource.resource == 'applications')
+      message: ops-agent may only scale to zero, suspend a CronJob, delete a pod or pause an Application.
     # A Scale at zero leaves the field out.
     - expression: >-
         request.subResource != 'scale' || !has(object.spec) || !has(object.spec.replicas) || object.spec.replicas == 0
@@ -75,6 +82,31 @@ spec:
         (dyn(object.metadata).all(k, k in variables.serverSet || (k in dyn(oldObject.metadata) && dyn(object.metadata)[k] == dyn(oldObject.metadata)[k])) &&
         dyn(oldObject.metadata).all(k, k in variables.serverSet || k in dyn(object.metadata)))
       message: ops-agent may change no metadata of a CronJob.
+    - expression: >-
+        request.resource.resource != 'applications' || request.operation != 'UPDATE' ||
+        (has(object.spec.syncPolicy) && has(object.spec.syncPolicy.automated) &&
+        has(object.spec.syncPolicy.automated.enabled) && object.spec.syncPolicy.automated.enabled == false)
+      message: ops-agent may only pause an Application's automated sync.
+    - expression: >-
+        request.resource.resource != 'applications' || request.operation != 'UPDATE' ||
+        (has(oldObject.spec.destination.namespace) &&
+        oldObject.spec.destination.namespace in {{ .Values.stoppable.namespaces | toJson }})
+      message: ops-agent may only pause an Application that deploys to a stoppable namespace.
+    # An Application has no status subresource, so its status and operation, which
+    # starts a sync, are held as well. Each entry is a map after and before the
+    # change with the keys left out of its comparison.
+    - expression: >-
+        request.resource.resource != 'applications' || request.operation != 'UPDATE' ||
+        [
+        [dyn(object), dyn(oldObject), dyn(['metadata', 'spec'])],
+        [dyn(object.metadata), dyn(oldObject.metadata), dyn(variables.serverSet)],
+        [dyn(object.spec), dyn(oldObject.spec), dyn(['syncPolicy'])],
+        [dyn(object.spec.syncPolicy), dyn(oldObject.spec.syncPolicy), dyn(['automated'])],
+        [dyn(object.spec.syncPolicy.automated), dyn(oldObject.spec.syncPolicy.automated), dyn(['enabled'])]
+        ].all(m,
+        m[0].all(k, k in m[2] || (k in m[1] && m[0][k] == m[1][k])) &&
+        m[1].all(k, k in m[2] || k in m[0]))
+      message: ops-agent may change no field of an Application but its pause.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

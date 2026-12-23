@@ -71,12 +71,24 @@ stoppable:
   # others or runs the platform, nor the release's own or kube-system, which
   # the chart refuses.
   namespaces: []
+  # The namespaces that hold Argo CD Applications, Argo CD's own first: in
+  # another order an Application there is not found, which reads as deleted, and
+  # the stop goes out without its pause. A stop
+  # pauses the Application that tracks its target, since self-heal would put the
+  # workload back. An ApplicationSet that generates such an Application must list
+  # /spec/syncPolicy/automated/enabled in spec.ignoreApplicationDifferences, and
+  # a plain Application's manifest must leave that field out. Either way the
+  # pause would be reverted otherwise. Empty without Argo CD.
+  applicationNamespaces: []
   # The label <labelDomain>/stoppable: "true" opts a workload in them into an
   # autonomous stop.
   labelDomain: ""
-  # With clusterRbac off the chart cannot render the policy. Set this only once
-  # the same policy and binding are installed outside the release, since
-  # without them the Roles let the agent run any pod in these namespaces.
+  # With clusterRbac off the chart renders neither the policy nor the Roles in
+  # applicationNamespaces. Set this only once the same policy, binding and Roles
+  # are installed outside the release, the policy first: without it the Roles
+  # let the agent run any pod in these namespaces, and point an Application at
+  # any source. The policy names the stoppable namespaces, so a namespace added
+  # here goes into it too, or it refuses the pause.
   policyInstalled: false
   # Lets a cluster-wide threat stop a labeled workload without approval. The
   # threat test trusts the metrics store, so set it only once applications can

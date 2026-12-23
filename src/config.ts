@@ -52,7 +52,7 @@ export interface Config {
   linkHosts: Set<string>;
   // Null leaves the stopgap tools out. Only on once the admission policy holds
   // the ServiceAccount (docs/design/shape.md, Write boundary).
-  stopgaps: { namespaces: string[]; label: string | null; autonomous: boolean; storage: SharedStorage[] } | null;
+  stopgaps: { namespaces: string[]; applicationNamespaces: string[]; label: string | null; autonomous: boolean; storage: SharedStorage[] } | null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -201,9 +201,15 @@ function flag(env: Env, name: string): boolean {
 
 function stopgaps(env: Env): Config["stopgaps"] {
   if (!flag(env, "STOPGAPS_ENABLED")) return null;
-  const namespaces = required(env, "STOPPABLE_NAMESPACES").split(",").map((n) => n.trim());
   // A name joins the request path.
-  for (const n of namespaces) if (!namespace.safeParse(n).success) throw new Error(`STOPPABLE_NAMESPACES entry ${JSON.stringify(n)} is not a namespace name`);
+  const names = (variable: string, list: string) =>
+    list.split(",").map((n) => {
+      const parsed = namespace.safeParse(n.trim());
+      if (!parsed.success) throw new Error(`${variable} entry ${JSON.stringify(n)} is not a namespace name`);
+      return parsed.data;
+    });
+  const namespaces = names("STOPPABLE_NAMESPACES", required(env, "STOPPABLE_NAMESPACES"));
+  const applicationNamespaces = env.APPLICATION_NAMESPACES ? names("APPLICATION_NAMESPACES", env.APPLICATION_NAMESPACES) : [];
   if (!kube(env)) throw new Error("STOPGAPS_ENABLED needs the Kubernetes API");
   const autonomous = flag(env, "AUTONOMOUS_STOPS");
   if (autonomous) for (const n of ["STOPPABLE_LABEL_DOMAIN", "PROMETHEUS_URL"]) required(env, n);
@@ -213,7 +219,7 @@ function stopgaps(env: Env): Config["stopgaps"] {
   } catch (e) {
     throw new Error(`SHARED_STORAGE is not a JSON list of {name, used, size, storageClasses}: ${e instanceof z.ZodError ? z.prettifyError(e) : String(e)}`);
   }
-  return { namespaces, label: env.STOPPABLE_LABEL_DOMAIN ? `${env.STOPPABLE_LABEL_DOMAIN}/stoppable` : null, autonomous, storage };
+  return { namespaces, applicationNamespaces, label: env.STOPPABLE_LABEL_DOMAIN ? `${env.STOPPABLE_LABEL_DOMAIN}/stoppable` : null, autonomous, storage };
 }
 
 // A local config.yaml's paths, in the chart values' shape, and the variable
@@ -233,6 +239,7 @@ const YAML_VARS: [string, string][] = [
   ["linkAllowlist", "LINK_ALLOWLIST"],
   ["stoppable.enabled", "STOPGAPS_ENABLED"],
   ["stoppable.namespaces", "STOPPABLE_NAMESPACES"],
+  ["stoppable.applicationNamespaces", "APPLICATION_NAMESPACES"],
   ["stoppable.labelDomain", "STOPPABLE_LABEL_DOMAIN"],
   ["stoppable.autonomous", "AUTONOMOUS_STOPS"],
   ["stoppable.storage", "SHARED_STORAGE"],

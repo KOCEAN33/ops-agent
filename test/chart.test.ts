@@ -332,7 +332,12 @@ test.skipIf(!helm)("with clusterRbac off, the chart still refuses an extra read 
   expect(error).toContain("extraReadKinds");
 });
 
-const stoppable = { enabled: true, namespaces: ["example-app", "example-other"], labelDomain: "example.com" };
+const stoppable = {
+  enabled: true,
+  namespaces: ["example-app", "example-other"],
+  applicationNamespaces: ["example-gitops", "example-gitops-apps"],
+  labelDomain: "example.com",
+};
 
 test.skipIf(!helm)("listed namespaces alone grant no write: the stopgaps' bindings come only with stoppable.enabled", () => {
   const { docs, error } = render({ ...example, stoppable: { ...stoppable, enabled: false } });
@@ -345,8 +350,9 @@ test.skipIf(!helm)("listed namespaces alone grant no write: the stopgaps' bindin
 test.skipIf(!helm)("each stoppable namespace binds the ServiceAccount to the stopgaps' verbs, under a policy that denies it the rest", () => {
   const { docs } = render({ ...example, stoppable });
   const sa = { kind: "ServiceAccount", name: one(docs, "ServiceAccount").metadata.name, namespace: "default" };
-  const roles = docs.filter((d) => d.kind === "Role");
-  const bindings = docs.filter((d) => d.kind === "RoleBinding");
+  const inStoppable = (d: any) => stoppable.namespaces.includes(d.metadata.namespace);
+  const roles = docs.filter((d) => d.kind === "Role" && inStoppable(d));
+  const bindings = docs.filter((d) => d.kind === "RoleBinding" && inStoppable(d));
   expect(roles.map((r: any) => r.metadata.namespace)).toEqual(stoppable.namespaces);
   expect(bindings.map((b: any) => b.metadata.namespace)).toEqual(stoppable.namespaces);
   for (const r of roles) {
@@ -369,13 +375,30 @@ test.skipIf(!helm)("each stoppable namespace binds the ServiceAccount to the sto
   expect(one(docs, "ValidatingAdmissionPolicyBinding").spec).toEqual({ policyName: policy.metadata.name, validationActions: ["Deny"] });
 });
 
+test.skipIf(!helm)("each Application namespace binds the ServiceAccount to patch Applications, which the policy also holds", () => {
+  const { docs } = render({ ...example, stoppable });
+  const sa = { kind: "ServiceAccount", name: one(docs, "ServiceAccount").metadata.name, namespace: "default" };
+  for (const kind of ["Role", "RoleBinding"]) {
+    const found = docs.filter((d: any) => d.kind === kind && !stoppable.namespaces.includes(d.metadata.namespace));
+    expect(found.map((d: any) => d.metadata.namespace)).toEqual(stoppable.applicationNamespaces);
+    for (const d of found) {
+      if (kind === "Role") expect(d.rules).toEqual([{ apiGroups: ["argoproj.io"], resources: ["applications"], verbs: ["get", "patch"] }]);
+      else expect(d).toMatchObject({ subjects: [sa], roleRef: { kind: "Role", name: d.metadata.name } });
+    }
+  }
+  const { resourceRules } = one(docs, "ValidatingAdmissionPolicy").spec.matchConstraints;
+  expect(resourceRules).toContainEqual({ apiGroups: ["argoproj.io"], apiVersions: ["*"], operations: ["*"], resources: ["applications"] });
+});
+
 test.skipIf(!helm)("with clusterRbac off, the stopgaps render only once the policy is said to be installed", () => {
   const off = { ...example, clusterRbac: { enabled: false } };
   const refused = render({ ...off, stoppable });
   expect(refused.docs).toEqual([]);
   expect(refused.error).toContain("policyInstalled");
   const { docs } = render({ ...off, stoppable: { ...stoppable, policyInstalled: true } });
-  expect(docs.filter((d) => d.kind === "RoleBinding")).toHaveLength(2);
+  // The Applications' Roles go outside the release with the policy, since its
+  // project may not reach the namespaces they live in.
+  expect(docs.filter((d) => d.kind === "RoleBinding").map((d: any) => d.metadata.namespace)).toEqual(stoppable.namespaces);
   expect(docs.filter((d) => d.kind.startsWith("ValidatingAdmissionPolicy"))).toEqual([]);
 });
 
@@ -386,6 +409,7 @@ test.skipIf(!helm)("the stopgap settings the chart renders start the agent", () 
   const secret = { ANTHROPIC_API_KEY: "k", WEBHOOK_TOKEN: "t", DISCORD_BOT_TOKEN: "d", GITHUB_APP_KEY: "g" };
   expect(loadConfig({ ...set, ...secret, KUBERNETES_SERVICE_HOST: "10.0.0.1" }).stopgaps).toEqual({
     namespaces: stoppable.namespaces,
+    applicationNamespaces: stoppable.applicationNamespaces,
     label: "example.com/stoppable",
     autonomous: true,
     storage,

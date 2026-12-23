@@ -11,6 +11,17 @@ export const actionOf = (t: StopTarget) => {
 
 const undoOf = (undo: string | null) => (undo === null ? "필요 없음, 컨트롤러가 새 Pod를 띄웁니다" : `\`${undo}\``);
 
+// The Argo CD Application of a stop's target, and whether the stop pauses it.
+type TargetApplication = { namespace: string; name: string; syncs: boolean } | null;
+
+const syncOf = (a: TargetApplication) => {
+  if (!a) return [];
+  const app = `Application \`${a.namespace}/${a.name}\``;
+  return a.syncs
+    ? [`함께 멈춤: ${app}의 자동 sync. 되돌리기 전에는 이 Application의 어떤 리소스에도 git 변경이 반영되지 않습니다.`]
+    : [`${app}의 자동 sync는 이미 꺼져 있어 그대로 둡니다. 누군가 다시 켜면 이 정지도 풀릴 수 있습니다.`];
+};
+
 // What code, not the model, writes to the owner in Discord and issues, in the
 // owner's language. Text the model reads stays in English beside the code that
 // sends it.
@@ -32,17 +43,24 @@ export const notices = {
   },
   noAnswer: "답 없이 끝났습니다. 다시 한 번 요청했지만 model이 텍스트를 내지 않았습니다.",
   refused: "model의 안전 분류기가 요청을 거부해 답 없이 끝났습니다.",
-  approvalRequest: (t: StopTarget, undo: string | null, minutes: number) =>
-    `임시 조치 승인 요청: ${actionOf(t)}\nPVC는 그대로 둡니다.\n되돌리기: ${undoOf(undo)}\n${minutes}분 안에 버튼을 누르지 않으면 요청은 무효가 됩니다.`,
+  approvalRequest: (t: StopTarget, undo: string | null, application: TargetApplication, minutes: number) =>
+    [
+      `임시 조치 승인 요청: ${actionOf(t)}`,
+      "PVC는 그대로 둡니다.",
+      ...syncOf(application),
+      `되돌리기: ${undoOf(undo)}`,
+      `${minutes}분 안에 버튼을 누르지 않으면 요청은 무효가 됩니다.`,
+    ].join("\n"),
   approve: "승인",
   deny: "거부",
   approved: "승인했습니다.",
   denied: "거부했습니다.",
   approvalVoid: "이미 끝났거나 무효가 된 요청이라 아무것도 하지 않습니다.",
-  autonomousStop: (threat: string, what: string, t: StopTarget, undo: string | null, unlabeled: string[]) =>
+  autonomousStop: (threat: string, what: string, t: StopTarget, undo: string | null, application: TargetApplication, unlabeled: string[]) =>
     [
       `클러스터 위협으로 승인 없이 임시 조치를 실행합니다: ${actionOf(t)}`,
       `위협: ${threat}, ${what}`,
+      ...syncOf(application),
       `되돌리기: ${undoOf(undo)}`,
       "이 스레드에 답글을 달기 전에는 같은 위협으로 다른 workload를 멈추지 않습니다.",
       ...(unlabeled.length > 0 ? [`stoppable label이 없어 후보에서 빠진 workload: ${unlabeled.join(", ")}`] : []),
@@ -66,6 +84,7 @@ export const issueText = {
     [
       `- ${new Date(w.at).toISOString().slice(0, 16).replace("T", " ")} UTC, ${actionOf(w)}, ${w.threat === null ? "소유자 승인" : `자율 정지(${w.threat})`}`,
       ...(w.state === null ? ["  - API 응답을 받지 못해 실행됐는지 알 수 없습니다. 현재 상태를 확인하세요."] : []),
+      ...(w.state === "paused" ? ["  - API 서버가 정지를 거부해 workload는 그대로이고, Application의 자동 sync만 멈췄습니다."] : []),
       `  - 되돌리기: ${undoOf(w.undo)}`,
     ].join("\n"),
   earlier: (ref: string) => `이 알림 그룹의 이전 이슈: ${ref}`,

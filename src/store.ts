@@ -47,7 +47,7 @@ export type ApprovalState = "pending" | "approved" | "denied" | "expired" | "use
 
 // A row of the Write record (docs/design/shape.md), committed before the
 // write's API call. state stays null until the API answers, so a null one may
-// have run.
+// have run. paused is a refused stop whose Application was already paused.
 export interface Write extends StopTarget {
   id: number;
   // The command that undoes it. Null for a deleted pod, which its controller
@@ -56,7 +56,7 @@ export interface Write extends StopTarget {
   // What an autonomous stop acted on, such as node/node-1. Null for a stop the
   // owner approved.
   threat: string | null;
-  state: "done" | "refused" | null;
+  state: "done" | "refused" | "paused" | null;
   // Epoch milliseconds.
   at: number;
 }
@@ -201,6 +201,7 @@ export class Store {
         name TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'pending',
         decided_at INTEGER,
+        pauses TEXT,
         UNIQUE (turn_id, kind, namespace, name)
       )`);
       // held keeps an autonomous stop's threat from a second one until the
@@ -222,9 +223,14 @@ export class Store {
       )`);
       this.db.run("CREATE UNIQUE INDEX IF NOT EXISTS turn_autonomous_stop ON writes (turn_id) WHERE threat IS NOT NULL");
       this.db.run("CREATE UNIQUE INDEX IF NOT EXISTS held_threat ON writes (threat) WHERE held = 1");
-      for (const [table, column] of [["sessions", "opened_at"], ["issue_writes", "queued_at"], ["posts", "approval_id"]] as const) {
+      for (const [table, column, type] of [
+        ["sessions", "opened_at", "INTEGER"],
+        ["issue_writes", "queued_at", "INTEGER"],
+        ["posts", "approval_id", "INTEGER"],
+        ["approvals", "pauses", "TEXT"],
+      ] as const) {
         if (!this.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column)) {
-          this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`);
+          this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
         }
       }
       this.db.run("CREATE TABLE IF NOT EXISTS seed_pending (id INTEGER PRIMARY KEY CHECK (id = 1))");
@@ -355,15 +361,16 @@ export class Store {
 
   // Asks the owner to approve one action of a pending turn, once: the request
   // and its post commit together, and a rerun gets the request it made before.
-  requestApproval(turnId: number, t: StopTarget, text: string): number {
+  // pauses is the Application whose sync the action pauses, <namespace>/<name>.
+  requestApproval(turnId: number, t: StopTarget, text: string, pauses: string | null = null): number {
     return this.db.transaction(() => {
       const known = this.db
         .query<{ id: number }, [number, string, string, string]>("SELECT id FROM approvals WHERE turn_id = ? AND kind = ? AND namespace = ? AND name = ?")
         .get(turnId, t.kind, t.namespace, t.name);
       if (known) return known.id;
       const { lastInsertRowid } = this.db
-        .query("INSERT INTO approvals (turn_id, kind, namespace, name) VALUES (?, ?, ?, ?)")
-        .run(turnId, t.kind, t.namespace, t.name);
+        .query("INSERT INTO approvals (turn_id, kind, namespace, name, pauses) VALUES (?, ?, ?, ?, ?)")
+        .run(turnId, t.kind, t.namespace, t.name, pauses);
       const id = Number(lastInsertRowid);
       this.db.query("INSERT INTO posts (session_id, text, approval_id) SELECT session_id, ?, ? FROM turns WHERE id = ?").run(text, id, turnId);
       return id;
@@ -401,14 +408,15 @@ export class Store {
   // Commits an approved write before its API call and uses its approval up.
   // Null when the approval does not cover exactly this action of this turn, was
   // used, or belongs to a turn that ended.
-  beginApprovedWrite(turnId: number, t: StopTarget, undo: string | null, approvalId: number): number | null {
+  beginApprovedWrite(turnId: number, t: StopTarget, undo: string | null, approvalId: number, pauses: string | null = null): number | null {
     return this.db.transaction(() => {
       const { changes } = this.db
         .query(
-          `UPDATE approvals SET state = 'used' WHERE id = ? AND state = 'approved' AND turn_id = ? AND kind = ? AND namespace = ? AND name = ?
+          `UPDATE approvals SET state = 'used' WHERE id = ?1 AND state = 'approved' AND turn_id = ?2 AND kind = ?3 AND namespace = ?4 AND name = ?5
+           AND (?6 IS NULL OR pauses = ?6)
            AND EXISTS (SELECT 1 FROM turns WHERE id = turn_id AND ended IS NULL)`,
         )
-        .run(approvalId, turnId, t.kind, t.namespace, t.name);
+        .run(approvalId, turnId, t.kind, t.namespace, t.name, pauses);
       return changes === 1 ? this.insertWrite(turnId, t, undo, approvalId, null) : null;
     })();
   }
@@ -434,9 +442,9 @@ export class Store {
     return Number(lastInsertRowid);
   }
 
-  // A refused write changed nothing, so it holds no threat.
-  endWrite(id: number, state: "done" | "refused") {
-    this.db.query("UPDATE writes SET state = ?1, held = CASE WHEN ?1 = 'refused' THEN 0 ELSE held END WHERE id = ?2").run(state, id);
+  // A refused stop leaves its target running, so it holds no threat.
+  endWrite(id: number, state: "done" | "refused" | "paused") {
+    this.db.query("UPDATE writes SET state = ?1, held = CASE WHEN ?1 IN ('refused', 'paused') THEN 0 ELSE held END WHERE id = ?2").run(state, id);
   }
 
   // The owner answered in the session's thread, so its threats may see another

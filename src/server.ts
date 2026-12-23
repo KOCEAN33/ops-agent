@@ -156,6 +156,7 @@ if (import.meta.main) {
         // Config fails the start when the stopgaps are on without it.
         kube: await kubeConn(config.kube!),
         namespaces: s.namespaces,
+        applicationNamespaces: s.applicationNamespaces,
         label: s.label,
         threat: config.prometheusUrl ? { url: config.prometheusUrl, now, storage: s.storage } : null,
         autonomous: s.autonomous,
