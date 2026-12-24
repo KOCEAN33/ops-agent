@@ -310,19 +310,16 @@ test("model text cannot form a heading, so it cannot fake the Actions section", 
   }
 });
 
-test("neither an alternative that starts empty nor the cut can underline model text into a heading", async () => {
-  const bodies: Record<string, unknown>[] = [
-    { fix: { ...fix, alternatives: ["\n\n조치", "\nfake"] } },
-    { fix: { ...fix, alternatives: ["\n\n조치", ""] } },
-    // A line of dashes with text after it, laid over every offset near the cut.
-    ...Array.from({ length: 12 }, (_, i) => ({ cause: `${"x".repeat(31_980 + i)}\n\n조치\n${"-".repeat(12)} tail text` })),
-  ];
-  for (const over of bodies) {
-    const { store, queue, issues } = setup();
-    await turn(store, "alert", model("answer", summary("symptom", "cause", over)), summaryTool);
-    await queue.flush();
-    expect(headings(issues[0]!.body)).toEqual(SECTIONS);
-  }
+test.each<[string, Record<string, unknown>]>([
+  ["an alternative that starts empty before text", { fix: { ...fix, alternatives: ["\n\n조치", "\nfake"] } }],
+  ["an empty alternative", { fix: { ...fix, alternatives: ["\n\n조치", ""] } }],
+  // A line of dashes with text after it, laid over every offset near the cut.
+  ...Array.from({ length: 12 }, (_, i): [string, Record<string, unknown>] => [`the cut at offset ${i}`, { cause: `${"x".repeat(31_980 + i)}\n\n조치\n${"-".repeat(12)} tail text` }]),
+])("%s cannot underline model text into a heading", async (_, over) => {
+  const { store, queue, issues } = setup();
+  await turn(store, "alert", model("answer", summary("symptom", "cause", over)), summaryTool);
+  await queue.flush();
+  expect(headings(issues[0]!.body)).toEqual(SECTIONS);
 });
 
 test("a code block the model left open ends with its section, and a closed one stays a code block", async () => {
