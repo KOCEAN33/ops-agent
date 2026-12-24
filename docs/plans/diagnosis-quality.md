@@ -40,7 +40,13 @@ The done line's real alert is met: an open issue holds a recommended fix with th
 - **The estimate**: a turn stops once its spend plus two more calls at their worst case passes the cap. The worst case counts each UTF-8 byte of the prompt as a token at the cache-write price, for the model and its fallback. In the last cut turns it came to about 2.6 USD a call against about 0.27 USD charged, so a long session's turn ends after its first step.
 - **The lost fix**: the call that asks a cut turn for its answer allows no tool, so a turn cut before `issue_summary` hands off no fix.
 
-Bound the next call from the input tokens the last one reported plus the bytes added since, and let the closing call record the hand-off. Spend enforcement in `docs/design/shape.md` changes with it, so the owner decides first. Done when a test replays a session of that size to its answer and hand-off under the same cap, and no call can pass either cap.
+Bound the next call from the input tokens the last one reported plus the bytes added since, and let the closing call record the hand-off. Both caps keep their values. The owner chose this over a higher turn cap (owner e278545e 2026-12-24 16:43), and the push waits for a separate yes. Rewrite Spend enforcement in `docs/design/shape.md` with it, and have the change reviewed before that question.
+
+- A turn's first call has no reported count to build on, and the stop check after it reuses that call's byte estimate, which is where the last cut turns ended.
+- The bytes of a prompt bound its tokens on any model. A reported count holds for the model that ran, so the fallback's share needs its own bound.
+- History masking and the system prompt change the prompt between turns, so a count carries over only within one turn's growing prompt.
+
+Done when a test replays a session of that size to its answer and hand-off under the same cap, and no call can pass either cap.
 
 ### 12. Close the standards gaps
 
