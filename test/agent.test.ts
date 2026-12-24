@@ -379,13 +379,14 @@ const fallback = { model: "claude-sonnet-5", price: { input: 1, output: 5, cache
 
 // Claude Sonnet 5.6 over a fake API that answers with the given bodies in
 // order, and the requests it got.
-function claude(...replies: Record<string, unknown>[]) {
+function claude(...replies: (Record<string, unknown> | ((request: string) => Record<string, unknown>))[]) {
   const sent: { headers: Headers; body: any }[] = [];
   const provider = createAnthropic({
     apiKey: "test",
     fetch: Object.assign(
       async (_: unknown, init?: RequestInit) => {
         sent.push({ headers: new Headers(init!.headers), body: JSON.parse(String(init!.body)) });
+        const reply = replies[sent.length - 1];
         return Response.json({
           id: "msg_1",
           type: "message",
@@ -394,7 +395,7 @@ function claude(...replies: Record<string, unknown>[]) {
           content: [{ type: "text", text: "ok" }],
           stop_reason: "end_turn",
           usage: { input_tokens: 0, output_tokens: 0 },
-          ...replies[sent.length - 1],
+          ...(typeof reply === "function" ? reply(String(init!.body)) : reply),
         });
       },
       { preconnect: () => {} },
@@ -523,4 +524,103 @@ test("a last step of a fallback block and thinking alone is dropped before the a
   const d = deps(c.model, { fallback });
   expect(await runTurn(d, notify(d.store, alertA, "alert"))).toEqual({ text: "ok" });
   expect(c.sent[1]!.body.messages.map((m: { role: string }) => m.role)).toEqual(["user"]);
+});
+
+// List prices, from https://platform.claude.com/docs/en/about-claude/pricing.
+const listed = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
+const listedFallback = { model: "claude-sonnet-5", price: { ...listed, cacheRead: 0.2 } };
+const callTool = (name: string, input: unknown) => ({ content: [{ type: "tool_use", id: `toolu_${fingerprint++}`, name, input }], stop_reason: "tool_use" });
+const read = () => callTool("probe", { name: String(fingerprint) });
+
+// A session whose first turn made 15 reads of 30,000 characters and was
+// answered by the fallback, which left 20,000 bytes of thinking. The next
+// turn's prompt is about 450 KB, as in the turns the spend cap cut in production.
+async function longSession(replies: Parameters<typeof claude>, over: Partial<AgentDeps> = {}) {
+  const probe = readTool({ description: "Reads a thing.", input: z.object({ name: z.string() }), run: async () => "y".repeat(30_000) });
+  const thinking = { type: "thinking", thinking: "", signature: "s".repeat(20_000) };
+  const first = [...Array.from({ length: 15 }, read), { model: "claude-sonnet-5", content: [thinking, { type: "text", text: "first answer" }] }];
+  const c = claude(...first, ...replies);
+  const store = new Store(":memory:");
+  const base = { store, price: listed, fallback: listedFallback, tools: { probe, ...issueSummaryTool(["example-apps"]) } };
+  await runTurn(deps(c.model, { ...base, turnCapUsd: 1000, monthlyCapUsd: 1000 }), notify(store, alertA, "first"));
+  store.issueWriteEnded(store.nextIssueWrite()!.id, "sent");
+  store.addSpend("2026-10", -store.monthSpend("2026-10"));
+  const d = deps(c.model, { ...base, ...over });
+  return { d, sent: () => c.sent.slice(first.length), turn: notify(store, alertA, "second") };
+}
+
+test("a turn on a 450 KB session reads on to its hand-off and its answer under a 5 USD cap", async () => {
+  // As measured on the cut turns: about 0.37 tokens a byte, and each call after
+  // the first reads all but its new messages from the cache.
+  let cached = 0;
+  const sizes: number[] = [];
+  const metered = (reply: Record<string, unknown>) => (request: string) => {
+    sizes.push(Buffer.byteLength(request));
+    const total = Math.round(sizes.at(-1)! * 0.37);
+    const usage = { input_tokens: 0, cache_read_input_tokens: cached, cache_creation_input_tokens: total - cached, output_tokens: 1_500 };
+    cached = total;
+    return { ...reply, usage };
+  };
+  const summary = { title: "t", symptom: "s", cause: "the cause", fix: { recommended: "the fix", alternatives: ["a"], confirm: "c" }, repo: "example-apps" };
+  const replies = [...Array.from({ length: 5 }, read), callTool("issue_summary", summary), { content: [{ type: "text", text: "the answer" }] }];
+  const { d, turn } = await longSession(replies.map(metered));
+  expect(d.turnCapUsd).toBe(5);
+  expect(await runTurn(d, turn)).toEqual({ text: "the answer" });
+
+  expect(sizes[0]).toBeGreaterThan(440_000);
+  expect(sizes).toHaveLength(7);
+  expect(d.metrics.text()).toContain('ops_agent_turns_total{end="done"} 1');
+  expect(d.store.nextIssueWrite()?.handoff.fix?.recommended).toBe("the fix");
+  expect(d.store.turnSpend(turn.id)).toBeLessThan(5);
+});
+
+// Bills the most the API could after a first call it counts at 0.37 tokens a
+// byte: each byte added since is a token, the last output comes back whole as
+// input, nothing is read from the cache, and both attempts run and write all
+// their output. The fallback also reads the thinking the requested model drops.
+test.each([
+  ["shares its model's tokenizer", "claude-sonnet-5", (tokens: number, _bytes: number) => tokens + 20_000],
+  ["has a tokenizer of its own", "claude-other-1", (_tokens: number, bytes: number) => bytes],
+])("no call costs more than its reservation when the fallback %s", async (_, fallbackModel, fallbackTokens) => {
+  const calls: { billed: number; reserved: number }[] = [];
+  let spent = 0;
+  let last = { bytes: 0, tokens: 0 };
+  const worst = (request: string) => {
+    const bytes = Buffer.byteLength(JSON.stringify(JSON.parse(request).messages));
+    const tokens = last.bytes === 0 ? Math.round(bytes * 0.37) : last.tokens + bytes - last.bytes + MAX_OUTPUT_TOKENS;
+    last = { bytes, tokens };
+    const attempt = (model: string, input: number) => ({ type: "message", model, input_tokens: 0, cache_creation_input_tokens: input, output_tokens: MAX_OUTPUT_TOKENS });
+    const iterations = [attempt("claude-sonnet-5-6", tokens), ...(calls.length > 0 ? [attempt(fallbackModel, fallbackTokens(tokens, bytes))] : [])];
+    const billed = iterations.reduce((usd, i) => usd + (i.cache_creation_input_tokens * 2.5 + i.output_tokens * 10) / 1e6, 0);
+    calls.push({ billed, reserved: d.store.turnSpend(turn.id) - spent });
+    spent += billed;
+    const reply = JSON.parse(request).tool_choice?.type === "none" ? {} : read();
+    return { ...reply, usage: { ...iterations[0], iterations } };
+  };
+  const { d, turn } = await longSession(Array.from({ length: 30 }, () => worst), { turnCapUsd: 9, fallback: { ...listedFallback, model: fallbackModel } });
+  await runTurn(d, turn);
+
+  expect(calls.length).toBeGreaterThan(1);
+  for (const { billed, reserved } of calls) expect(billed).toBeLessThanOrEqual(reserved);
+  expect(d.store.turnSpend(turn.id)).toBeCloseTo(spent, 6);
+  expect(spent).toBeLessThanOrEqual(9);
+});
+
+test("a call after the summary call reserves its own bytes, since the summary's count does not cover its prompt", async () => {
+  let call = { billed: 0, reserved: 0 };
+  const summary = { content: [{ type: "text", text: "summary" }], usage: { input_tokens: 45_000, output_tokens: 0 } };
+  const answer = (request: string) => {
+    const tokens = Buffer.byteLength(JSON.stringify(JSON.parse(request).messages));
+    // The summary call cost 45,000 input tokens at 2 USD.
+    call = { billed: (tokens * 2) / 1e6, reserved: d.store.turnSpend(third.id) - 0.09 };
+    return { usage: { input_tokens: tokens, output_tokens: 0 } };
+  };
+  const { d, sent, turn } = await longSession([{}, summary, answer], { compaction: { maskBytes: Infinity, summaryBytes: 400_000 } });
+  await runTurn(d, turn);
+  const third = notify(d.store, alertA, "third");
+  expect(await runTurn(d, third)).toEqual({ text: "ok" });
+
+  expect(sent()).toHaveLength(3);
+  expect(call.billed).toBeGreaterThan(0);
+  expect(call.reserved).toBeGreaterThanOrEqual(call.billed);
 });

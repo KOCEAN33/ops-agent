@@ -10,6 +10,7 @@ import { MAX_OUTPUT_TOKENS } from "../src/agent/spend";
 import { runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
 import { issueSummaryTool } from "../src/owner/issues";
+import { notices } from "../src/owner/notices";
 import { Store } from "../src/store";
 import { MAX_RESULT_CHARS, readTool, ToolError, type ReadTool } from "../src/tools/contract";
 
@@ -348,6 +349,59 @@ test("a turn cut by its cap still answers, and not with the text beside its last
   expect(costly.doGenerateCalls).toHaveLength(2);
   expect(costly.doGenerateCalls[1]!.toolChoice).toEqual({ type: "none" });
   expectCut(d, "budget", "answered");
+});
+
+test("a turn cut by its cap before it recorded a summary records one in its closing calls, and reads nothing more", async () => {
+  // As above, each call costs 0.2 USD and reserves about 0.27. Under a 0.71 USD
+  // cap two more calls do not fit after the first, but each closing call does.
+  const m = parallel([[read("a")], [read("b"), record]]);
+  const costly = new MockLanguageModelV4({
+    doGenerate: async (o) => ({ ...(await m.doGenerate(o)), usage: { ...zero, outputTokens: { total: 13_334, text: 13_334, reasoning: 0 } } }),
+  });
+  const names: string[] = [];
+  const tools = { probe: probe(async ({ name }) => names.push(name)), ...issueSummaryTool(["example-apps", "example-hosts"]) };
+  const d = deps(costly, tools, { turnCapUsd: 0.71 });
+  expect(await runTurn(d, turn(d, "alert"))).toEqual({ text: "done" });
+
+  expect(names).toEqual(["a"]);
+  expect(choices(costly)).toEqual(["auto", "auto", "none"]);
+  expectCut(d, "budget", "done");
+  expect(d.store.nextIssueWrite()?.handoff).toMatchObject({ cause: "the cause", fix: { recommended: "r" }, repo: "example-hosts" });
+});
+
+test("a turn whose closing the cap stops before the answer was cut by its cap, and its summary is handed off", async () => {
+  // Each call costs 0.2 USD and reserves about 0.27. After a first step of
+  // thinking alone and the step that records, 0.6 USD leaves no room to ask for
+  // the answer.
+  const m = parallel([[record]]);
+  const costly = new MockLanguageModelV4({
+    doGenerate: async () => ({
+      ...(costly.doGenerateCalls.length === 1
+        ? { content: [{ type: "reasoning" as const, text: "hm" }], finishReason: { unified: "stop" as const, raw: "end_turn" }, warnings: [] }
+        : await m.doGenerate({ prompt: [] })),
+      usage: { ...zero, outputTokens: { total: 13_334, text: 13_334, reasoning: 0 } },
+    }),
+  });
+  const d = deps(costly, issueSummaryTool(["example-apps", "example-hosts"]), { turnCapUsd: 0.6 });
+  await runTurn(d, turn(d, "alert"));
+
+  expect(costly.doGenerateCalls).toHaveLength(2);
+  expect(d.metrics.text()).toContain('ops_agent_turns_total{end="budget"} 1');
+  expect(d.store.nextPost()?.text).toBe(notices.turnStopped);
+  expect(d.store.nextIssueWrite()?.handoff.fix?.recommended).toBe("r");
+});
+
+test("a summary recorded in a closing call is handed off when the cap refuses the answer after it", async () => {
+  // As above, but the recorded cause adds 60,000 bytes, about 0.22 USD, to the
+  // answer's worst case, which then does not fit.
+  const m = parallel([[read("a")], [{ ...record, input: { ...record.input, cause: "x".repeat(60_000) } }]]);
+  const costly = new MockLanguageModelV4({
+    doGenerate: async (o) => ({ ...(await m.doGenerate(o)), usage: { ...zero, outputTokens: { total: 13_334, text: 13_334, reasoning: 0 } } }),
+  });
+  const d = deps(costly, { probe: probe(async () => "ok"), ...issueSummaryTool(["example-apps", "example-hosts"]) }, { turnCapUsd: 0.71 });
+  expect(await runTurn(d, turn(d, "alert"))).toEqual({ skipped: "budget" });
+  expect(costly.doGenerateCalls).toHaveLength(2);
+  expect(d.store.nextIssueWrite()?.handoff.fix?.recommended).toBe("r");
 });
 
 test("a turn with no answer and no room to ask for one was cut by its cap", async () => {

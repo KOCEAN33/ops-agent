@@ -97,7 +97,10 @@ function failure(e: unknown, timeoutMs: number): { error: string; next: string }
 // The loop calls mustAnswer before each step, and true leaves that step no
 // tools. A turn cut before a `records` tool ran gets one step more to call it,
 // with the list of tools unchanged, since a changed list voids the prompt cache.
-export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; mustAnswer: () => boolean; readCut: () => ReadCut | null } {
+//
+// closeReads ends the reads for the calls that close a turn. True means a
+// `records` tool has yet to run, and only that one still can.
+export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string) => void = () => {}): { tools: ToolSet; mustAnswer: () => boolean; closeReads: () => boolean; readCut: () => ReadCut | null } {
   const seen = new Set<string>();
   const recorders = Object.keys(defs).filter((n) => defs[n]!.records);
   let recorded = recorders.length === 0;
@@ -107,6 +110,7 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
   let workedInStep = false;
   let failedSteps = 0;
   let cut: ReadCut | null = null;
+  let closed = false;
   const mustAnswer = () => {
     if (cut) return true;
     if (repeatedInStep) stepsWithRepeat++;
@@ -146,7 +150,7 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
             next: cut ? answerNow : stepsWithRepeat === 0 ? "Use that result, try a different read, or answer." : recorded ? answerNow : recordNow,
           });
         }
-        if (cut && !t.records) return wrap({ error: "The reads of this turn are cut after repeated or failed calls.", next: answerNow });
+        if ((cut || closed) && !t.records) return wrap({ error: "The reads of this turn are over.", next: answerNow });
         seen.add(key);
         const input = t.input.safeParse(raw);
         if (!input.success) {
@@ -166,5 +170,9 @@ export function turnTools(defs: Record<string, ReadTool>, onCall: (name: string)
       },
     });
   }
-  return { tools, mustAnswer, readCut: () => cut };
+  const closeReads = () => {
+    closed = true;
+    return !recorded;
+  };
+  return { tools, mustAnswer, closeReads, readCut: () => cut };
 }

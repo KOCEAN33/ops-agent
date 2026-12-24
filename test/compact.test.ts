@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions, LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { z } from "zod";
-import { ANSWER_NOW } from "../src/agent/compact";
+import { ANSWER_NOW, RECORD_NOW } from "../src/agent/compact";
 import { runTurn, type AgentDeps } from "../src/agent/turn";
 import { Metrics } from "../src/metrics";
 import { Store } from "../src/store";
@@ -236,7 +236,7 @@ test("a masked turn that ended without an answer keeps the start of its tool out
   expect(results[1]!.length).toBeLessThan(200);
 });
 
-test("a turn answered after the request for an answer is masked as an answered turn", async () => {
+test.each([ANSWER_NOW, RECORD_NOW])("a turn answered after a closing request is masked as an answered turn", async (request) => {
   const m = scripted();
   const store = new Store(":memory:");
   const d = deps(m, store, { maskBytes: 1, summaryBytes: Infinity });
@@ -248,7 +248,7 @@ test("a turn answered after the request for an answer is masked as an answered t
       { role: "user", content: [{ type: "text", text: "alert 1" }] },
       { role: "assistant", content: [{ type: "tool-call", toolCallId: "late-1", toolName: "probe", input: { name: "x" } }] },
       { role: "tool", content: [{ type: "tool-result", toolCallId: "late-1", toolName: "probe", output: { type: "text", value: "o".repeat(OUTPUT_CHARS) } }] },
-      ANSWER_NOW,
+      request,
       { role: "assistant", content: [{ type: "text", text: "answered late" }] },
     ],
     "answered late",

@@ -19,7 +19,13 @@ export const ANSWER_NOW: ModelMessage = {
   content: [{ type: "text", text: "Your last step had no answer. Answer the owner now with what you found, without tools." }],
 };
 
-const ANSWER_NOW_JSON = JSON.stringify(ANSWER_NOW);
+// Sent instead when the turn has recorded no issue summary yet.
+export const RECORD_NOW: ModelMessage = {
+  role: "user",
+  content: [{ type: "text", text: "This turn's reads are over, and its issue has no summary from you yet. Call issue_summary now with what you found, then answer the owner. No other tool runs." }],
+};
+
+const CLOSING_JSON = new Set([ANSWER_NOW, RECORD_NOW].map((m) => JSON.stringify(m)));
 
 // A turn's stored messages, whole and with their tool output masked, and the
 // size of each. Sizes are measured once per history call, since a session that
@@ -67,11 +73,11 @@ function answered(turn: ModelMessage[]): boolean {
 }
 
 // Each turn's stored messages start with its user message, the alert or the
-// owner's reply, and can hold {@link ANSWER_NOW} further in. Tool results come back with role "tool".
+// owner's reply, and can hold {@link ANSWER_NOW} or {@link RECORD_NOW} further in. Tool results come back with role "tool".
 function split(rows: StoredMessage[]): Turn[] {
   const groups: StoredMessage[][] = [];
   for (const r of rows) {
-    const starts = r.message.role === "user" && JSON.stringify(r.message) !== ANSWER_NOW_JSON;
+    const starts = r.message.role === "user" && !CLOSING_JSON.has(JSON.stringify(r.message));
     if (starts || groups.length === 0) groups.push([]);
     groups.at(-1)!.push(r);
   }

@@ -10,7 +10,7 @@ import {
 import { existsSync } from "node:fs";
 import { MAX_OUTPUT_TOKENS, OverBudget, spendGuard, type SpendDeps } from "./spend";
 import type { Fallback } from "../config";
-import { ANSWER_NOW, history, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
+import { ANSWER_NOW, history, RECORD_NOW, SUMMARY_INSTRUCTIONS, type Compaction } from "./compact";
 import type { Metrics, TurnEnd } from "../metrics";
 import { handoff } from "../owner/issues";
 import type { Store, Turn, TurnCut, Write } from "../store";
@@ -192,7 +192,7 @@ async function attempt(
   });
 
   const user: ModelMessage = { role: "user", content: [{ type: "text", text: turn.text }] };
-  const { tools, mustAnswer, readCut } = turnTools({ ...d.tools, ...d.stopgaps?.(turn.id) }, (tool) => d.metrics.toolCalls.inc({ tool }));
+  const { tools, mustAnswer, closeReads, readCut } = turnTools({ ...d.tools, ...d.stopgaps?.(turn.id) }, (tool) => d.metrics.toolCalls.inc({ tool }));
   // A turn ended without its answer and its summary would replace the cause an
   // earlier turn found with why it ended, so it hands off only to open the issue.
   const handoffOf = (messages: ModelMessage[], answer: string | null, ended: string) => {
@@ -260,8 +260,10 @@ async function attempt(
     text = result.finishReason === "tool-calls" ? "" : result.text;
     refused = result.finishReason === "content-filter";
     // The loop ends without an answer when the step limit or a cap cuts it
-    // after a tool call, or when the model's last step holds only thinking. One
-    // call without tools asks for the answer the owner would otherwise never get.
+    // after a tool call, or when the model's last step holds only thinking. A
+    // closing call asks for the answer the owner would otherwise never get. A turn
+    // with no summary yet first gets one step to record it, since its issue would
+    // otherwise hold no fix.
     // The same request after a refusal is usually refused again.
     if (!text.trim() && !refused && !overBudget(1)) {
       console.log(JSON.stringify({ msg: "turn ended without an answer", sessionId: turn.sessionId, finishReason: result.finishReason, steps: result.steps.length }));
@@ -270,19 +272,26 @@ async function attempt(
       // is not worth the risk of an API error.
       const last = messages.at(-1)!;
       if (last.role === "assistant" && Array.isArray(last.content) && last.content.every((p) => p.type === "reasoning" || p.type === "custom")) messages.pop();
+      const record = closeReads();
+      messages.push(record ? RECORD_NOW : ANSWER_NOW);
       const answer = await generateText({
         model,
         instructions,
-        messages: [...past, ...messages, ANSWER_NOW],
+        messages: [...past, ...messages],
         tools,
-        toolChoice: "none",
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         timeout: { stepMs: d.stepTimeoutMs },
+        stopWhen: [isStepCount(record ? 2 : 1), () => overBudget(1)],
+        prepareStep: ({ steps, responseMessages }) => {
+          if (steps.length > 0) finished = [...messages.slice(1), ...responseMessages];
+          return record && steps.length === 0 ? undefined : { toolChoice: "none" };
+        },
       });
       refused = answer.finishReason === "content-filter";
-      messages.push(ANSWER_NOW, ...answer.responseMessages);
-      text = answer.text.trim() ? answer.text : "";
-      stopped = NO_ANSWER;
+      messages.push(...answer.responseMessages);
+      text = answer.finishReason !== "tool-calls" && answer.text.trim() ? answer.text : "";
+      // A cap can end the closing after the summary, before the answer is asked for.
+      if (answer.stoppedBy !== "stop-condition") stopped = NO_ANSWER;
     }
     if (refused) stopped = REFUSED;
     // No room was left to ask for the missing answer.
