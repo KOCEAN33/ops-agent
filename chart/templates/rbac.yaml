@@ -58,7 +58,7 @@ subjects:
     name: {{ $fullname }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
-{{- if .Values.stoppable.enabled }}
+{{- if and .Values.clusterRbac.enabled .Values.stoppable.enabled }}
 {{- range .Values.stoppable.namespaces }}
 ---
 # The stopgaps' writes. These verbs reach past them, and the admission policy
@@ -97,7 +97,6 @@ subjects:
     name: {{ $fullname }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
-{{- if .Values.clusterRbac.enabled }}
 {{- range .Values.stoppable.applicationNamespaces }}
 ---
 # The pause of GitOps self-heal. The patch could also point an Application at
@@ -129,6 +128,5 @@ subjects:
   - kind: ServiceAccount
     name: {{ $fullname }}
     namespace: {{ $.Release.Namespace }}
-{{- end }}
 {{- end }}
 {{- end }}

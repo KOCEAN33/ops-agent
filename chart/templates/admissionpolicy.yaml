@@ -4,7 +4,7 @@
 {{- fail "stoppable.enabled needs stoppable.namespaces" }}
 {{- end }}
 {{- if and (not .Values.clusterRbac.enabled) (not .Values.stoppable.policyInstalled) }}
-{{- fail "stoppable.enabled with clusterRbac off needs this chart's ValidatingAdmissionPolicy and its binding installed outside the release first: render them with clusterRbac on, install them, then set stoppable.policyInstalled" }}
+{{- fail "stoppable.enabled with clusterRbac off needs this chart's ValidatingAdmissionPolicy, its binding and the stopgaps' Roles and RoleBindings installed outside the release first: render them with clusterRbac on, install them, then set stoppable.policyInstalled" }}
 {{- end }}
 {{- if and .Values.stoppable.autonomous (not (and .Values.stoppable.labelDomain .Values.prometheusUrl)) }}
 {{- fail "stoppable.autonomous needs stoppable.labelDomain and prometheusUrl" }}
@@ -27,23 +27,13 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConstraints:
+    # Every write, not only what the Roles grant, so a RoleBinding that someone
+    # else adds for the ServiceAccount lets it make no other one.
     resourceRules:
-      - apiGroups: [apps]
+      - apiGroups: ["*"]
         apiVersions: ["*"]
         operations: ["*"]
-        resources: [deployments, deployments/scale, statefulsets, statefulsets/scale]
-      - apiGroups: [batch]
-        apiVersions: ["*"]
-        operations: ["*"]
-        resources: [cronjobs]
-      - apiGroups: [""]
-        apiVersions: ["*"]
-        operations: ["*"]
-        resources: [pods]
-      - apiGroups: [argoproj.io]
-        apiVersions: ["*"]
-        operations: ["*"]
-        resources: [applications]
+        resources: ["*/*"]
   matchConditions:
     - name: ops-agent
       expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $fullname }}'
@@ -51,16 +41,28 @@ spec:
     # What the API server itself changes on an update.
     - name: serverSet
       expression: "['managedFields', 'generation', 'resourceVersion']"
+    # The API server leaves an empty subResource out of the request.
+    - name: subResource
+      expression: "has(request.subResource) ? request.subResource : ''"
+    - name: stoppable
+      expression: {{ .Values.stoppable.namespaces | toJson | squote }}
+    - name: gitops
+      expression: {{ .Values.stoppable.applicationNamespaces | toJson | squote }}
   validations:
     - expression: >-
-        (request.operation == 'UPDATE' && request.resource.resource in ['deployments', 'statefulsets'] && request.subResource == 'scale') ||
-        (request.operation == 'UPDATE' && request.resource.resource == 'cronjobs') ||
-        (request.operation == 'DELETE' && request.resource.resource == 'pods') ||
-        (request.operation == 'UPDATE' && request.resource.resource == 'applications')
+        (request.operation == 'UPDATE' && request.resource.group == 'apps' && request.resource.resource in ['deployments', 'statefulsets'] && variables.subResource == 'scale') ||
+        (request.operation == 'UPDATE' && request.resource.group == 'batch' && request.resource.resource == 'cronjobs' && variables.subResource == '') ||
+        (request.operation == 'DELETE' && request.resource.group == '' && request.resource.resource == 'pods' && variables.subResource == '') ||
+        (request.operation == 'UPDATE' && request.resource.group == 'argoproj.io' && request.resource.resource == 'applications' && variables.subResource == '')
       message: ops-agent may only scale to zero, suspend a CronJob, delete a pod or pause an Application.
+    # Held here as well as by the Roles, so a RoleBinding that someone else adds
+    # for this ServiceAccount opens no other namespace.
+    - expression: >-
+        request.namespace in (request.resource.resource == 'applications' ? variables.gitops : variables.stoppable)
+      message: ops-agent may only act in a stoppable namespace, and pause an Application only in a GitOps namespace.
     # A Scale at zero leaves the field out.
     - expression: >-
-        request.subResource != 'scale' || !has(object.spec) || !has(object.spec.replicas) || object.spec.replicas == 0
+        variables.subResource != 'scale' || !has(object.spec) || !has(object.spec.replicas) || object.spec.replicas == 0
       message: ops-agent may only scale to zero.
     - expression: >-
         request.operation != 'DELETE' ||
@@ -90,7 +92,7 @@ spec:
     - expression: >-
         request.resource.resource != 'applications' || request.operation != 'UPDATE' ||
         (has(oldObject.spec.destination.namespace) &&
-        oldObject.spec.destination.namespace in {{ .Values.stoppable.namespaces | toJson }})
+        oldObject.spec.destination.namespace in variables.stoppable)
       message: ops-agent may only pause an Application that deploys to a stoppable namespace.
     # An Application has no status subresource, so its status and operation, which
     # starts a sync, are held as well. Each entry is a map after and before the

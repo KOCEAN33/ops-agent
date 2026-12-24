@@ -369,13 +369,18 @@ test.skipIf(!helm)("each stoppable namespace binds the ServiceAccount to the sto
   const policy = one(docs, "ValidatingAdmissionPolicy");
   expect(policy.spec.failurePolicy).toBe("Fail");
   expect(policy.spec.matchConditions.map((m: any) => m.expression)).toEqual([`request.userInfo.username == 'system:serviceaccount:default:${sa.name}'`]);
-  // A resource the Roles grant and the policy does not match would be unheld.
-  const held = policy.spec.matchConstraints.resourceRules.flatMap((r: any) => r.resources);
-  for (const resource of roles[0]!.rules.flatMap((r: any) => r.resources)) expect(held).toContain(resource);
+  // A binding made elsewhere must not widen where the agent can stop.
+  expect(policy.spec.variables).toContainEqual({ name: "stoppable", expression: '["example-app","example-other"]' });
+  expect(policy.spec.variables).toContainEqual({ name: "gitops", expression: '["example-gitops","example-gitops-apps"]' });
+  expect(policy.spec.validations.map((v: any) => v.expression)).toContain(
+    "request.namespace in (request.resource.resource == 'applications' ? variables.gitops : variables.stoppable)",
+  );
+  // A write the policy does not match would be unheld, whatever role allows it.
+  expect(policy.spec.matchConstraints.resourceRules).toEqual([{ apiGroups: ["*"], apiVersions: ["*"], operations: ["*"], resources: ["*/*"] }]);
   expect(one(docs, "ValidatingAdmissionPolicyBinding").spec).toEqual({ policyName: policy.metadata.name, validationActions: ["Deny"] });
 });
 
-test.skipIf(!helm)("each Application namespace binds the ServiceAccount to patch Applications, which the policy also holds", () => {
+test.skipIf(!helm)("each Application namespace binds the ServiceAccount to patch Applications", () => {
   const { docs } = render({ ...example, stoppable });
   const sa = { kind: "ServiceAccount", name: one(docs, "ServiceAccount").metadata.name, namespace: "default" };
   for (const kind of ["Role", "RoleBinding"]) {
@@ -386,20 +391,18 @@ test.skipIf(!helm)("each Application namespace binds the ServiceAccount to patch
       else expect(d).toMatchObject({ subjects: [sa], roleRef: { kind: "Role", name: d.metadata.name } });
     }
   }
-  const { resourceRules } = one(docs, "ValidatingAdmissionPolicy").spec.matchConstraints;
-  expect(resourceRules).toContainEqual({ apiGroups: ["argoproj.io"], apiVersions: ["*"], operations: ["*"], resources: ["applications"] });
 });
 
-test.skipIf(!helm)("with clusterRbac off, the stopgaps render only once the policy is said to be installed", () => {
+test.skipIf(!helm)("with clusterRbac off, the stopgaps turn on only once their policy and Roles are said to be installed, and the release grants none itself", () => {
   const off = { ...example, clusterRbac: { enabled: false } };
   const refused = render({ ...off, stoppable });
   expect(refused.docs).toEqual([]);
   expect(refused.error).toContain("policyInstalled");
   const { docs } = render({ ...off, stoppable: { ...stoppable, policyInstalled: true } });
-  // The Applications' Roles go outside the release with the policy, since its
-  // project may not reach the namespaces they live in.
-  expect(docs.filter((d) => d.kind === "RoleBinding").map((d: any) => d.metadata.namespace)).toEqual(stoppable.namespaces);
-  expect(docs.filter((d) => d.kind.startsWith("ValidatingAdmissionPolicy"))).toEqual([]);
+  expect(docs.filter((d) => /^(Role|RoleBinding|ValidatingAdmissionPolicy.*)$/.test(d.kind))).toEqual([]);
+  expect(docs.filter((d: any) => (d.metadata.namespace ?? "default") !== "default")).toEqual([]);
+  const env = one(docs, "Deployment").spec.template.spec.containers[0].env as { name: string }[];
+  expect(env.map((e) => e.name)).toContain("STOPGAPS_ENABLED");
 });
 
 test.skipIf(!helm)("the stopgap settings the chart renders start the agent", () => {

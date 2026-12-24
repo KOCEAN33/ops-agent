@@ -52,9 +52,11 @@ extraReadKinds: []
 #   - { group: cert-manager.io, version: v1, resource: clusterissuers, clusterScoped: true }
 
 # The bindings to ClusterRole view and to the chart's ClusterRole for nodes,
-# persistentvolumes, storageclasses and the extra read kinds. Off, the chart renders no cluster-scoped
-# object, and whoever deploys it grants the same access outside the release, as
-# a GitOps project that refuses cluster-scoped kinds requires.
+# persistentvolumes, storageclasses and the extra read kinds, and what the
+# stopgaps need (see stoppable). Off, the chart renders no cluster-scoped object
+# and nothing outside the release's namespace, and whoever deploys it grants the
+# same access outside the release. A GitOps project that bounds the
+# namespaces a release can reach requires that.
 clusterRbac:
   enabled: true
 
@@ -63,8 +65,9 @@ linkAllowlist: []
 
 # The stopgaps, off by default.
 stoppable:
-  # Turns the stopgap tools on, with a Role and RoleBinding in each namespace
-  # and the admission policy that holds their verbs to the stopgaps. Every stop
+  # Turns the stopgap tools on. With clusterRbac on, the chart also renders a
+  # Role and RoleBinding in each namespace and the admission policy that holds
+  # their verbs to the stopgaps and to these namespaces. Every stop
   # waits for the owner's button unless autonomous is set, so it needs discord.
   enabled: false
   # The namespaces a stopgap may act in. Never list one that stores data for
@@ -83,12 +86,12 @@ stoppable:
   # The label <labelDomain>/stoppable: "true" opts a workload in them into an
   # autonomous stop.
   labelDomain: ""
-  # With clusterRbac off the chart renders neither the policy nor the Roles in
-  # applicationNamespaces. Set this only once the same policy, binding and Roles
-  # are installed outside the release, the policy first: without it the Roles
-  # let the agent run any pod in these namespaces, and point an Application at
-  # any source. The policy names the stoppable namespaces, so a namespace added
-  # here goes into it too, or it refuses the pause.
+  # With clusterRbac off the chart renders neither the policy nor any Role of the
+  # stopgaps. Set this only once the same policy, its binding, the Roles and
+  # their RoleBindings are installed outside the release, the policy first:
+  # without it the Roles let the agent run any pod in these namespaces, and point
+  # an Application at any source. A namespace added here needs its Role,
+  # RoleBinding and entry in the policy there too, or its stops are refused.
   policyInstalled: false
   # Lets a cluster-wide threat stop a labeled workload without approval. The
   # threat test trusts the metrics store, so set it only once applications can
