@@ -11,7 +11,7 @@ Done when the eval cases of step 8 pass at least as often as before the first ch
 Stops, each a question for the owner:
 
 - Every eval run and the rest of the standards audit cost money or tokens.
-- A push to main deploys to production, and each one needs the owner's yes. The approved pushes are used, the last for v0.13.0 (owner 91c9a1d1 2026-12-23 04:16).
+- A push to main deploys to production, and each one needs the owner's yes. The approved pushes are used.
 - Two proposals wait for the owner's answer: extend the private instructions' Korean rule from the issue's symptom and cause to the fix, and name `src/agent/spend.ts` for the spend middleware in `CLAUDE.md`.
 
 ## Upkeep and cost
